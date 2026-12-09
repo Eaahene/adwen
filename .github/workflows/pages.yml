@@ -30,6 +30,6 @@ jobs:
           cp app/src/main/assets/catalog.json _site/models.json
           sed -i "s#__REPO__#${GITHUB_REPOSITORY}#g" _site/*.html
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
       - id: deployment
         uses: actions/deploy-pages@v4
