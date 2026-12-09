@@ -139,6 +139,20 @@ object Device {
     fun cpuParts(): String = (read("/proc/cpuinfo") ?: "").lines().filter { it.startsWith("CPU part") }
         .map { it.substringAfter(":").trim() }.toSortedSet().joinToString(",")
 
+    /** CPU feature flags from /proc/cpuinfo (e.g. asimddp = dot product, i8mm). */
+    fun cpuFeatures(): Set<String> = (read("/proc/cpuinfo") ?: "").lines()
+        .filter { it.startsWith("Features") }.flatMap { it.substringAfter(":").trim().split(" ") }.toSet()
+
+    /**
+     * Quantisation that runs fastest on this chip. On ARM CPUs with dot-product
+     * (most phones since 2018) llama.cpp repacks Q4_0 weights into interleaved
+     * blocks with dedicated kernels, which is usually clearly faster than Q4_K_M.
+     */
+    fun preferredQuant(): String {
+        val f = cpuFeatures()
+        return if ("asimddp" in f || "i8mm" in f) "Q4_0" else "Q4_K_M"
+    }
+
     /** Short id so a tuned config is only reused on the same kind of device. */
     fun fingerprint(): String = "${Build.MANUFACTURER}|${Build.MODEL}|${clusterSummary()}"
 

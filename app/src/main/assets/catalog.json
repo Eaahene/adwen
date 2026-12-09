@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "updated": "2026-12-09",
   "models": [
     {
@@ -13,7 +13,14 @@
       "url": "https://huggingface.co/unsloth/gemma-3-270m-it-qat-GGUF/resolve/main/gemma-3-270m-it-qat-Q4_K_M.gguf",
       "license": "Gemma",
       "thinking": false,
-      "notes": "Tiny and fast. Good for very old phones, weak at maths and long explanations."
+      "notes": "Tiny and fast. Good for very old phones, weak at maths and long explanations.",
+      "variants": [
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/unsloth/gemma-3-270m-it-qat-GGUF/resolve/main/gemma-3-270m-it-qat-Q4_K_M.gguf",
+          "size_mb": 253
+        }
+      ]
     },
     {
       "id": "smollm2-360m-instruct-q8",
@@ -26,7 +33,19 @@
       "url": "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q8_0.gguf",
       "license": "Apache-2.0",
       "thinking": false,
-      "notes": "Small English model. Fast, simple answers."
+      "notes": "Small English model. Fast, simple answers.",
+      "variants": [
+        {
+          "quant": "Q8_0",
+          "url": "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q8_0.gguf",
+          "size_mb": 386
+        },
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_0.gguf",
+          "size_mb": 229
+        }
+      ]
     },
     {
       "id": "qwen3-0.6b-q4km",
@@ -40,7 +59,19 @@
       "license": "Apache-2.0",
       "thinking": true,
       "recommended": true,
-      "notes": "Best all-round pick for phones with 3-4 GB RAM. Thinking mode off by default."
+      "notes": "Best all-round pick for phones with 3-4 GB RAM. Thinking mode off by default.",
+      "variants": [
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/bartowski/Qwen_Qwen3-0.6B-GGUF/resolve/main/Qwen_Qwen3-0.6B-Q4_K_M.gguf",
+          "size_mb": 484
+        },
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/bartowski/Qwen_Qwen3-0.6B-GGUF/resolve/main/Qwen_Qwen3-0.6B-Q4_0.gguf",
+          "size_mb": 470
+        }
+      ]
     },
     {
       "id": "qwen3.5-0.8b-q4km",
@@ -54,7 +85,19 @@
       "license": "Apache-2.0",
       "thinking": true,
       "recommended": true,
-      "notes": "Newer and smarter than Qwen3 0.6B, slightly bigger. Can loop in thinking mode, so keep thinking off."
+      "notes": "Newer and smarter than Qwen3 0.6B, slightly bigger. Can loop in thinking mode, so keep thinking off.",
+      "variants": [
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf",
+          "size_mb": 533
+        },
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_0.gguf",
+          "size_mb": 507
+        }
+      ]
     },
     {
       "id": "gemma-3-1b-it-q4km",
@@ -67,7 +110,14 @@
       "url": "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
       "license": "Gemma",
       "thinking": false,
-      "notes": "Clear explanations in simple English. Needs about 1.1 GB free RAM."
+      "notes": "Clear explanations in simple English. Needs about 1.1 GB free RAM.",
+      "variants": [
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
+          "size_mb": 806
+        }
+      ]
     },
     {
       "id": "llama-3.2-1b-instruct-q4km",
@@ -80,7 +130,19 @@
       "url": "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
       "license": "Llama 3.2 Community",
       "thinking": false,
-      "notes": "Solid general model. Needs about 1.1 GB free RAM."
+      "notes": "Solid general model. Needs about 1.1 GB free RAM.",
+      "variants": [
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+          "size_mb": 808
+        },
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_0.gguf",
+          "size_mb": 773
+        }
+      ]
     },
     {
       "id": "qwen3.5-2b-q4km",
@@ -93,7 +155,115 @@
       "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
       "license": "Apache-2.0",
       "thinking": true,
-      "notes": "Best quality here, but needs about 1.7 GB free RAM. Tablets with 6 GB+ only."
+      "notes": "Best quality here, but needs about 1.7 GB free RAM. Tablets with 6 GB+ only.",
+      "variants": [
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+          "size_mb": 1280
+        },
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_0.gguf",
+          "size_mb": 1220
+        }
+      ]
+    },
+    {
+      "id": "granite-3.1-1b-a400m",
+      "name": "Granite 3.1 1B-A400M (MoE)",
+      "family": "IBM Granite 3.1",
+      "params": "1.3B total, 0.4B active",
+      "license": "Apache-2.0",
+      "thinking": false,
+      "kv_kb_per_token": 48,
+      "notes": "Small mixture-of-experts model. Only part of it is used per word, so it is fast for its size and can stream experts from storage.",
+      "moe": {
+        "layers": 24,
+        "experts": 32,
+        "top_k": 8,
+        "expert_mb": 0.88,
+        "dense_mb": 90
+      },
+      "variants": [
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_0.gguf",
+          "size_mb": 771
+        },
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf",
+          "size_mb": 822
+        }
+      ],
+      "quant": "Q4_0",
+      "url": "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_0.gguf",
+      "size_mb": 771
+    },
+    {
+      "id": "granite-3.1-3b-a800m",
+      "name": "Granite 3.1 3B-A800M (MoE)",
+      "family": "IBM Granite 3.1",
+      "params": "3.3B total, 0.8B active",
+      "license": "Apache-2.0",
+      "thinking": false,
+      "kv_kb_per_token": 64,
+      "notes": "3B-class quality while reading only about a quarter of the model per word. Bigger than free RAM on 4 GB phones: experts stream from storage.",
+      "moe": {
+        "layers": 32,
+        "experts": 40,
+        "top_k": 8,
+        "expert_mb": 1.33,
+        "dense_mb": 190
+      },
+      "variants": [
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/bartowski/granite-3.1-3b-a800m-instruct-GGUF/resolve/main/granite-3.1-3b-a800m-instruct-Q4_0.gguf",
+          "size_mb": 1890
+        },
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/bartowski/granite-3.1-3b-a800m-instruct-GGUF/resolve/main/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
+          "size_mb": 2020
+        }
+      ],
+      "quant": "Q4_0",
+      "url": "https://huggingface.co/bartowski/granite-3.1-3b-a800m-instruct-GGUF/resolve/main/granite-3.1-3b-a800m-instruct-Q4_0.gguf",
+      "size_mb": 1890
+    },
+    {
+      "id": "olmoe-1b-7b-0125",
+      "name": "OLMoE 1B-7B (MoE)",
+      "family": "Allen AI OLMoE",
+      "params": "7B total, 1.3B active",
+      "license": "Apache-2.0",
+      "thinking": false,
+      "kv_kb_per_token": 128,
+      "notes": "7B mixture-of-experts, fully open. Far bigger than phone RAM; runs by streaming experts from storage. Experimental: slow on eMMC phones.",
+      "moe": {
+        "layers": 16,
+        "experts": 64,
+        "top_k": 8,
+        "expert_mb": 3.5,
+        "dense_mb": 330
+      },
+      "variants": [
+        {
+          "quant": "Q4_0",
+          "url": "https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct-GGUF/resolve/main/OLMoE-1B-7B-0125-Instruct-Q4_0.gguf",
+          "size_mb": 3930
+        },
+        {
+          "quant": "Q4_K_M",
+          "url": "https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct-GGUF/resolve/main/OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf",
+          "size_mb": 4210
+        }
+      ],
+      "quant": "Q4_0",
+      "url": "https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct-GGUF/resolve/main/OLMoE-1B-7B-0125-Instruct-Q4_0.gguf",
+      "size_mb": 3930
     }
   ]
 }

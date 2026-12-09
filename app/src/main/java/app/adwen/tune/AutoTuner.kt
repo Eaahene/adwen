@@ -4,6 +4,7 @@ import android.content.Context
 import app.adwen.bench.Report
 import app.adwen.bench.ResultsDir
 import app.adwen.device.Device
+import app.adwen.device.Profiler
 import app.adwen.engine.Engine
 import app.adwen.engine.RunConfig
 import app.adwen.models.LocalModel
@@ -58,13 +59,15 @@ class AutoTuner(private val context: Context) {
             big.size in 4..n -> big.size
             else -> minOf(4, n)
         }
-        return RunConfig(nCtx = pickContext(model, free), nBatch = 256, threads = threads)
+        // MoE models stream experts from storage: keep weights memory-mapped
+        // (repacking would copy every expert into RAM).
+        return RunConfig(nCtx = pickContext(model, free), nBatch = 256, threads = threads,
+            mmap = true, repack = !model.isMoe)
     }
 
     fun pickContext(model: LocalModel, freeMb: Int, nCtxTrain: Int = 32768): Int {
-        val kv = model.catalog?.kvKbPerToken ?: 64
         val options = listOf(2048, 1024, 512)
-        return options.firstOrNull { it <= nCtxTrain && ramNeededMb(model.sizeMb, it, kv) <= freeMb } ?: 512
+        return options.firstOrNull { it <= nCtxTrain && ramNeededMb(model.catalog, model.sizeMb, it) <= freeMb } ?: 512
     }
 
     suspend fun tune(model: LocalModel, quick: Boolean, onStep: (String, Float) -> Unit): TuneResult {
@@ -161,6 +164,7 @@ class AutoTuner(private val context: Context) {
         val result = TuneResult(cfg, bestStep.tgTps, bestStep.ppTps, free,
             Device.processMem()["peak_rss_mb"], System.currentTimeMillis(), res.dir.absolutePath)
         TuneStore(context).put(model, result)
+        if (!model.isMoe && bestStep.tgTps > 0) Profiler(context).calibrate(model.sizeMb, bestStep.tgTps)
         Report.write(res)
         onStep("Done: ${"%.1f".format(bestStep.tgTps)} tokens/s with ${cfg.describe()}", 1f)
         return result

@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.adwen.AppViewModel
 import app.adwen.device.Device
+import app.adwen.device.Profiler
+import app.adwen.device.RunMode
 import app.adwen.engine.Engine
 import app.adwen.models.CatalogModel
 import app.adwen.models.LocalModel
@@ -48,6 +50,8 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
     val busy by Engine.busy.collectAsState()
     val tune by vm.tune.collectAsState()
     val importing by vm.importing.collectAsState()
+    val profile by vm.profile.collectAsState()
+    val profiling by vm.profiling.collectAsState()
     var confirmDelete by remember { mutableStateOf<LocalModel?>(null) }
     var confirmBig by remember { mutableStateOf<CatalogModel?>(null) }
     var url by remember { mutableStateOf("") }
@@ -65,6 +69,15 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
                 Text("RAM: ${mb(free)} free of ${mb(vm.totalRam)}")
                 Text("CPU: ${Device.clusterSummary()}")
                 Text("Chip: ${Device.socName()}")
+                profile?.let { p ->
+                    Text("Memory speed: ${"%.1f".format(p.ramBwGbs)} GB/s · Storage: ${"%.0f".format(p.seqReadMbs)} MB/s " +
+                        "(random ${"%.0f".format(p.randReadMbs)} MB/s)")
+                    p.decodeBwMbs?.let { Text("Calibrated from a real model: ${"%.0f".format(it)} MB/s of weights", style = MaterialTheme.typography.bodySmall) }
+                }
+                if (profiling != null) {
+                    Text(profiling!!, style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+                } else TextButton(onClick = { vm.runProfile() }) { Text(if (profile == null) "Measure this device" else "Measure again") }
                 if (free < 900) Text("Tip: close other apps or restart the phone to free RAM for bigger models.",
                     color = WarnAmber, style = MaterialTheme.typography.bodySmall)
             }
@@ -89,7 +102,7 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
                     }
                     if (isLoaded) Badge("Loaded", OkGreen)
                 }
-                val need = ramNeededMb(m.sizeMb, 512, m.catalog?.kvKbPerToken ?: 64)
+                val need = ramNeededMb(m.catalog, m.sizeMb, 512)
                 if (!isLoaded && need > free) Text("Needs ~${mb(need)} free RAM, you have ${mb(free)}. It may be very slow.",
                     color = WarnAmber, style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
@@ -129,11 +142,16 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
                 Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; vm.wifiOnly = it })
             }
         }
+        val preds = catalog.associate { it.id to Profiler.predict(it, profile, free) }
+        val best = catalog.filter { (preds[it.id]?.tokS ?: 0.0) >= 4 }.maxByOrNull { it.sizeMb }?.id
         items(catalog, key = { it.id }) { c ->
+            val pred = preds.getValue(c.id)
             val have = local.any { it.file.name == c.fileName } || downloads.any { it.modelFile == c.fileName }
-            val need = ramNeededMb(c.sizeMb, 1024, c.kvKbPerToken)
+            val need = ramNeededMb(c, c.sizeMb, 1024)
             val fit = when {
-                need <= free -> "Fits" to OkGreen
+                pred.mode == RunMode.STREAMING -> "Streams experts from storage" to WarnAmber
+                pred.mode == RunMode.TIGHT -> "Tight: close other apps" to WarnAmber
+                need <= free -> "Fits in RAM" to OkGreen
                 need <= vm.totalRam * 0.6 -> "Close apps first" to WarnAmber
                 else -> "Too big for this device" to BadRed
             }
@@ -142,10 +160,14 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(c.name, fontWeight = FontWeight.SemiBold)
-                            if (c.recommended) { Spacer(Modifier.width(6.dp)); Badge("Recommended", MaterialTheme.colorScheme.primary) }
+                            if (c.id == best) { Spacer(Modifier.width(6.dp)); Badge("Best for this device", OkGreen) }
+                            else if (c.recommended) { Spacer(Modifier.width(6.dp)); Badge("Recommended", MaterialTheme.colorScheme.primary) }
                         }
-                        Text("${c.family} · ${c.quant} · ${mb(c.sizeMb)} download · needs ~${mb(need)} free RAM",
+                        Text("${c.params} · ${c.quant} · ${mb(c.sizeMb)} download · needs ~${mb(need)} free RAM",
                             style = MaterialTheme.typography.bodySmall)
+                        if (pred.mode != RunMode.TOO_BIG) Text("Predicted on this device: ${pred.label()}" +
+                            (pred.hitRate?.takeIf { pred.mode == RunMode.STREAMING }?.let { " (≈${(it * 100).toInt()}% of experts from RAM)" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     }
                 }
                 Text(c.notes, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))

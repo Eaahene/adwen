@@ -11,19 +11,43 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
+data class MoeInfo(val layers: Int, val experts: Int, val topK: Int, val expertMb: Double, val denseMb: Int) {
+    /** Expert weights read for one token (MB). */
+    val activeExpertMb get() = layers * topK * expertMb
+    /** All expert weights (MB). */
+    val totalExpertMb get() = layers * experts * expertMb
+}
+
+data class Variant(val quant: String, val url: String, val sizeMb: Int) {
+    val fileName get() = url.substringAfterLast('/').substringBefore('?')
+}
+
 data class CatalogModel(
     val id: String, val name: String, val family: String, val params: String, val quant: String,
     val sizeMb: Int, val kvKbPerToken: Int, val url: String, val license: String,
     val thinking: Boolean, val recommended: Boolean, val notes: String,
+    val variants: List<Variant> = emptyList(), val moe: MoeInfo? = null,
 ) {
     val fileName get() = url.substringAfterLast('/').substringBefore('?')
+    fun hasFile(name: String) = name == fileName || variants.any { it.fileName == name }
 
     companion object {
-        fun parse(o: JSONObject) = CatalogModel(
-            o.getString("id"), o.getString("name"), o.optString("family"), o.optString("params"),
-            o.optString("quant"), o.optInt("size_mb"), o.optInt("kv_kb_per_token", 64), o.getString("url"),
-            o.optString("license"), o.optBoolean("thinking"), o.optBoolean("recommended"), o.optString("notes"),
-        )
+        /** Picks the variant (quantisation) that runs best on this CPU: see Device.preferredQuant. */
+        fun parse(o: JSONObject, preferredQuant: String = "Q4_K_M"): CatalogModel {
+            val vs = o.optJSONArray("variants")?.let { a ->
+                (0 until a.length()).map { a.getJSONObject(it) }.map { Variant(it.getString("quant"), it.getString("url"), it.optInt("size_mb")) }
+            } ?: emptyList()
+            val pick = vs.firstOrNull { it.quant == preferredQuant } ?: vs.firstOrNull()
+            val moe = o.optJSONObject("moe")?.let {
+                MoeInfo(it.getInt("layers"), it.getInt("experts"), it.getInt("top_k"), it.getDouble("expert_mb"), it.getInt("dense_mb"))
+            }
+            return CatalogModel(
+                o.getString("id"), o.getString("name"), o.optString("family"), o.optString("params"),
+                pick?.quant ?: o.optString("quant"), pick?.sizeMb ?: o.optInt("size_mb"), o.optInt("kv_kb_per_token", 64),
+                pick?.url ?: o.getString("url"), o.optString("license"), o.optBoolean("thinking"),
+                o.optBoolean("recommended"), o.optString("notes"), vs, moe,
+            )
+        }
     }
 }
 
@@ -31,6 +55,20 @@ data class LocalModel(val file: File, val catalog: CatalogModel?) {
     val name get() = catalog?.name ?: file.nameWithoutExtension
     val sizeMb get() = (file.length() / 1_000_000).toInt()
     val path: String get() = file.absolutePath
+    val isMoe get() = catalog?.moe != null
+}
+
+/**
+ * Free RAM a model needs. Dense models need all their weights in RAM. MoE
+ * models only need the shared weights, the KV cache and an expert cache big
+ * enough for a couple of tokens: the rest streams from storage (Magnitude's
+ * tiering, with RAM as the fast tier and flash as the slow one).
+ */
+fun ramNeededMb(c: CatalogModel?, fileMb: Int, nCtx: Int): Int {
+    val kv = c?.kvKbPerToken ?: 64
+    val moe = c?.moe ?: return ramNeededMb(fileMb, nCtx, kv)
+    val floor = moe.denseMb + (2 * moe.activeExpertMb).toInt()
+    return minOf(fileMb, floor) + (nCtx.toLong() * kv / 1024).toInt() + RAM_HEADROOM_MB
 }
 
 /** Free RAM needed to run a model: weights + KV cache + compute buffers + app. Same idea as bench.py. */
@@ -63,7 +101,8 @@ class ModelStore(private val context: Context) {
 
     private fun parseCatalog(text: String): List<CatalogModel> {
         val arr = JSONObject(text).getJSONArray("models")
-        return (0 until arr.length()).map { CatalogModel.parse(arr.getJSONObject(it)) }
+        val q = app.adwen.device.Device.preferredQuant()
+        return (0 until arr.length()).map { CatalogModel.parse(arr.getJSONObject(it), q) }
     }
 
     /** Fetch the newest catalog from the website. Fails quietly when offline. */
@@ -80,7 +119,7 @@ class ModelStore(private val context: Context) {
     fun local(): List<LocalModel> = (dir.listFiles() ?: emptyArray())
         .filter { it.name.endsWith(".gguf", true) && it.length() > 0 }
         .sortedBy { it.length() }
-        .map { f -> LocalModel(f, catalog.firstOrNull { it.fileName == f.name }) }
+        .map { f -> LocalModel(f, catalog.firstOrNull { it.hasFile(f.name) }) }
 
     fun delete(m: LocalModel) { m.file.delete() }
 

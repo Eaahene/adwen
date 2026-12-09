@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 #include <unistd.h>
+#include <fcntl.h>
+#include <thread>
+#include <random>
+#include <cstdlib>
 
 #include "chat.h"
 #include "common.h"
@@ -540,6 +544,107 @@ JNIEXPORT jstring JNICALL JNI_FN(chat)(JNIEnv *env, jclass, jobjectArray jroles,
       << ",\"dropped_messages\":" << dropped
       << ",\"n_ctx\":" << g.n_ctx
       << ",\"finish\":\"" << finish << "\"}";
+    return to_jstring(env, o.str());
+}
+
+// ---------------------------------------------------------------------------
+// Device profiling (before any model is downloaded), like Magnitude's
+// hardware assessment: RAM read bandwidth and storage read speed.
+// ---------------------------------------------------------------------------
+
+// Multi-threaded read bandwidth over a buffer bigger than the caches (GB/s).
+JNIEXPORT jdouble JNICALL JNI_FN(memBandwidth)(JNIEnv *, jclass, jint mb, jint threads) {
+    size_t n = (size_t) mb << 20;
+    uint64_t *buf = nullptr;
+    if (posix_memalign((void **) &buf, 4096, n) != 0 || !buf) return 0;
+    memset(buf, 1, n);
+    const size_t words = n / 8;
+    if (threads < 1) threads = 1;
+    double best = 0;
+    for (int rep = 0; rep < 4; rep++) {
+        std::vector<std::thread> ts;
+        std::vector<uint64_t> sums(threads);
+        double t0 = now_ms();
+        for (int t = 0; t < threads; t++) {
+            ts.emplace_back([&, t] {
+                size_t a = words * t / threads, b = words * (t + 1) / threads;
+                uint64_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                for (size_t i = a; i + 4 <= b; i += 4) { s0 += buf[i]; s1 += buf[i + 1]; s2 += buf[i + 2]; s3 += buf[i + 3]; }
+                sums[t] = s0 + s1 + s2 + s3;
+            });
+        }
+        for (auto &th : ts) th.join();
+        double sec = (now_ms() - t0) / 1000.0;
+        volatile uint64_t sink = 0;
+        for (auto v : sums) sink += v;
+        (void) sink;
+        if (sec > 0) best = std::max(best, (double) n / sec / 1e9);
+    }
+    free(buf);
+    return best;
+}
+
+static double read_blocks(int fd, void *buf, size_t block, const std::vector<off_t> &offs) {
+    double t0 = now_ms();
+    size_t total = 0;
+    for (off_t o : offs) {
+        ssize_t r = pread(fd, buf, block, o);
+        if (r <= 0) return -1;
+        total += (size_t) r;
+    }
+    double sec = (now_ms() - t0) / 1000.0;
+    return sec > 0 ? total / sec / 1e6 : -1;  // MB/s
+}
+
+// Storage read speed with the page cache bypassed (O_DIRECT) where allowed.
+// Writes a probe file of `mb` MB in `dir`, measures, deletes it.
+// Returns {"seq_mbs":..,"rand1m_mbs":..,"rand256k_mbs":..,"direct":bool}
+JNIEXPORT jstring JNICALL JNI_FN(storageBench)(JNIEnv *env, jclass, jstring jdir, jint mb) {
+    std::string path = jstr(env, jdir) + "/.adwen_probe";
+    const size_t size = (size_t) mb << 20;
+    const size_t chunk = 4 << 20;
+    void *buf = nullptr;
+    if (posix_memalign(&buf, 4096, chunk) != 0 || !buf) return to_jstring(env, "{\"error\":\"no memory\"}");
+    {
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd < 0) { free(buf); return to_jstring(env, "{\"error\":\"cannot write probe file\"}"); }
+        std::mt19937_64 rng(42);
+        for (size_t i = 0; i < chunk / 8; i++) ((uint64_t *) buf)[i] = rng();  // incompressible
+        for (size_t w = 0; w < size; w += chunk) {
+            if (write(fd, buf, chunk) != (ssize_t) chunk) { close(fd); unlink(path.c_str()); free(buf);
+                return to_jstring(env, "{\"error\":\"not enough storage for the test\"}"); }
+        }
+        fsync(fd);
+        close(fd);
+    }
+    bool direct = true;
+    int fd = open(path.c_str(), O_RDONLY | O_DIRECT);
+    if (fd < 0) {
+        direct = false;
+        fd = open(path.c_str(), O_RDONLY);
+        if (fd >= 0) posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    }
+    if (fd < 0) { unlink(path.c_str()); free(buf); return to_jstring(env, "{\"error\":\"cannot read probe file\"}"); }
+    std::vector<off_t> seq;
+    for (size_t o = 0; o + chunk <= size; o += chunk) seq.push_back((off_t) o);
+    double seq_mbs = read_blocks(fd, buf, chunk, seq);
+    if (!direct) posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    std::mt19937 rng(7);
+    auto rand_offs = [&](size_t block, int count) {
+        std::vector<off_t> v;
+        size_t slots = size / block;
+        for (int i = 0; i < count; i++) v.push_back((off_t) ((rng() % slots) * block));
+        return v;
+    };
+    double r1 = read_blocks(fd, buf, 1 << 20, rand_offs(1 << 20, 96));
+    if (!direct) posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    double r256 = read_blocks(fd, buf, 256 << 10, rand_offs(256 << 10, 256));
+    close(fd);
+    unlink(path.c_str());
+    free(buf);
+    std::ostringstream o;
+    o << "{\"seq_mbs\":" << seq_mbs << ",\"rand1m_mbs\":" << r1 << ",\"rand256k_mbs\":" << r256
+      << ",\"direct\":" << (direct ? "true" : "false") << ",\"probe_mb\":" << mb << "}";
     return to_jstring(env, o.str());
 }
 

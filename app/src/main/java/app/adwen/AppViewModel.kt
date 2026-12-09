@@ -11,6 +11,8 @@ import app.adwen.bench.Benchmark
 import app.adwen.bench.QuestionResult
 import app.adwen.bench.ResultsDir
 import app.adwen.device.Device
+import app.adwen.device.DeviceProfile
+import app.adwen.device.Profiler
 import app.adwen.engine.ChatMsg
 import app.adwen.engine.ChatStats
 import app.adwen.engine.Engine
@@ -57,6 +59,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val bench = MutableStateFlow(TaskState())
     val lastBench = MutableStateFlow<BenchSummary?>(null)
     val results = MutableStateFlow(ResultsDir.all(app))
+    private val profiler = Profiler(app)
+    val profile = MutableStateFlow(profiler.saved())
+    val profiling = MutableStateFlow<String?>(null)
 
     var systemPrompt = settings.getString("system_prompt", null) ?: benchmark.systemPrompt()
         set(v) { field = v; settings.edit().putString("system_prompt", v).apply() }
@@ -75,6 +80,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (store.refreshCatalog(BuildConfig.CATALOG_URL)) catalog.value = store.catalog
         }
+        if (profile.value == null) runProfile()  // first start: profile the phone, like Magnitude does
         viewModelScope.launch {
             while (isActive) {
                 freeRam.value = Device.freeRamMb(ctx)
@@ -94,7 +100,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshLocal() { local.value = store.local(); results.value = ResultsDir.all(ctx) }
+    /** Measure RAM and storage speed so model speeds can be predicted before download. */
+    fun runProfile() {
+        if (profiling.value != null) return
+        viewModelScope.launch {
+            profiling.value = "Starting"
+            try {
+                profile.value = profiler.run(store.dir.absolutePath) { profiling.value = it }
+            } catch (e: Exception) {
+                message.value = "Profile failed: ${e.message}"
+            }
+            profiling.value = null
+        }
+    }
+
+    fun refreshLocal() {
+        profile.value = profiler.saved() local.value = store.local(); results.value = ResultsDir.all(ctx) }
 
     fun tuned(m: LocalModel): TuneResult? = tuneStore.get(m)
 

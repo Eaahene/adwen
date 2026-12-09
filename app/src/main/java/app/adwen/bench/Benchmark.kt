@@ -63,7 +63,7 @@ class Benchmark(private val context: Context) {
             "finish", "thinking_seen", "rss_after_mb", "swap_mb", "major_faults", "temp_c", "cpu_mhz_max", "error")
 
         val free = Device.freeRamMb(context)
-        val need = ramNeededMb(model.sizeMb, cfg.nCtx, model.catalog?.kvKbPerToken ?: 64)
+        val need = ramNeededMb(model.catalog, model.sizeMb, cfg.nCtx)
         val b0 = Device.battery(context)
         val t0 = System.currentTimeMillis()
         val temps = ArrayList<Double>()

@@ -107,7 +107,10 @@ body.desktop .desk-note{display:block}
     <h2>What's inside</h2>
     <div class="grid">
       <div class="card"><h3>llama.cpp engine</h3><p>Runs quantized GGUF models on the CPU with the best ARM kernels for your chip (dotprod, i8mm, SVE when available).</p></div>
-      <div class="card"><h3>Model catalog</h3><p>Hand-picked small models (Qwen, Gemma, Llama, SmolLM) with their RAM needs. Or import any GGUF file or Hugging Face link.</p></div>
+      <div class="card"><h3>Profiles your phone first</h3><p>Measures memory and storage speed, then predicts how fast each model will run on your device before you download anything.</p></div>
+      <div class="card"><h3>Experts streamed from storage</h3><p>Mixture-of-experts models only use a slice of their weights per word. Adwen keeps the shared part in RAM and reads experts from storage as needed, so models bigger than your free RAM can run. (Experimental; speed depends on your storage.)</p></div>
+      <div class="card"><h3>Right format for your chip</h3><p>Downloads the quantisation that runs fastest on your CPU (Q4_0 on ARM chips with dot-product instructions).</p></div>
+      <div class="card"><h3>Model catalog</h3><p>Hand-picked small models (Qwen, Gemma, Llama, Granite, OLMoE) with their RAM needs. Or import any GGUF file or Hugging Face link.</p></div>
       <div class="card"><h3>Auto-tune</h3><p>Per-device, per-model tuning, saved so the next load is instant. Re-run it anytime from "Tune &amp; test".</p></div>
       <div class="card"><h3>NaCCA benchmark</h3><p>16 Senior High School questions measuring speed, RAM, battery and heat. Results can be shared and compared.</p></div>
       <div class="card"><h3>Local API server</h3><p>An OpenAI-compatible endpoint on the phone. Share it over Wi-Fi so one tablet can serve a classroom.</p></div>
@@ -164,11 +167,14 @@ body.desktop .desk-note{display:block}
   fetch("models.json").then(function(r){return r.json()}).then(function(d){
     var tb = document.querySelector("#mt tbody"); tb.innerHTML = "";
     d.models.forEach(function(m){
-      var need = m.size_mb + Math.round(1024 * (m.kv_kb_per_token || 64) / 1024) + 250;
+      var kv = Math.round(1024 * (m.kv_kb_per_token || 64) / 1024);
+      var need = m.moe ? Math.min(m.size_mb, Math.round(m.moe.dense_mb + 2 * m.moe.layers * m.moe.top_k * m.moe.expert_mb)) + kv + 250
+                       : m.size_mb + kv + 250;
       var tr = document.createElement("tr");
       function td(t, cls){ var c = document.createElement("td"); if (cls) c.className = cls; c.textContent = t; tr.appendChild(c); return c; }
       var name = td(m.name + " (" + m.quant + ")");
       if (m.recommended) { var s = document.createElement("span"); s.className = "tag"; s.textContent = "recommended"; name.appendChild(s); }
+      if (m.moe) { var s2 = document.createElement("span"); s2.className = "tag"; s2.textContent = "MoE · streams"; name.appendChild(s2); }
       td(m.size_mb + " MB", "n"); td("~" + need + " MB", "n"); td(m.notes);
       tb.appendChild(tr);
     });
