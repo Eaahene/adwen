@@ -1,0 +1,546 @@
+// Adwen native engine: a thin JNI layer over llama.cpp.
+//
+// One model and one context at a time (phones and tablets have little RAM).
+// The Kotlin side serialises calls; cancel() is the only call that may run
+// concurrently with a generation.
+#include <jni.h>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <unistd.h>
+
+#include "chat.h"
+#include "common.h"
+#include "llama.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
+#include "sampling.h"
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define LOG_TAG "adwen"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#else
+#define LOGI(...) (fprintf(stderr, "I: " __VA_ARGS__), fputc('\n', stderr))
+#define LOGW(...) (fprintf(stderr, "W: " __VA_ARGS__), fputc('\n', stderr))
+#define LOGE(...) (fprintf(stderr, "E: " __VA_ARGS__), fputc('\n', stderr))
+#endif
+
+#ifndef JNI_PREFIX
+#define JNI_PREFIX Java_app_adwen_engine_LlamaNative_
+#endif
+#define JNI_CAT2(a, b) a##b
+#define JNI_CAT(a, b) JNI_CAT2(a, b)
+#define JNI_FN(name) JNI_CAT(JNI_PREFIX, name)
+
+namespace {
+
+using tp_new_fn = decltype(ggml_threadpool_new);
+using tp_free_fn = decltype(ggml_threadpool_free);
+
+struct Engine {
+    std::mutex mu;
+    llama_model *model = nullptr;
+    llama_context *ctx = nullptr;
+    ggml_threadpool *tp = nullptr;
+    common_chat_templates_ptr tmpls;
+    std::vector<llama_token> cached;  // tokens currently in the KV cache (seq 0)
+    int n_ctx = 0;
+    int n_batch = 0;
+    int n_threads = 0;
+    std::string last_error;
+    tp_new_fn *tp_new = nullptr;
+    tp_free_fn *tp_free = nullptr;
+};
+
+Engine g;
+std::atomic<bool> g_cancel{false};
+
+double now_ms() { return ggml_time_us() / 1000.0; }
+
+std::string jstr(JNIEnv *env, jstring s) {
+    if (!s) return "";
+    const char *c = env->GetStringUTFChars(s, nullptr);
+    std::string out(c ? c : "");
+    if (c) env->ReleaseStringUTFChars(s, c);
+    return out;
+}
+
+// JNI's NewStringUTF wants "modified UTF-8"; emoji (4-byte UTF-8) break it.
+// Build the string from UTF-16 instead.
+jstring to_jstring(JNIEnv *env, const std::string &s) {
+    std::u16string u;
+    u.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = s[i];
+        uint32_t cp;
+        int n;
+        if (c < 0x80) { cp = c; n = 1; }
+        else if ((c >> 5) == 0x6) { cp = c & 0x1F; n = 2; }
+        else if ((c >> 4) == 0xE) { cp = c & 0x0F; n = 3; }
+        else if ((c >> 3) == 0x1E) { cp = c & 0x07; n = 4; }
+        else { cp = 0xFFFD; n = 1; }
+        if (i + n > s.size()) { cp = 0xFFFD; n = 1; }
+        for (int k = 1; k < n; k++) cp = (cp << 6) | (s[i + k] & 0x3F);
+        i += n;
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            u.push_back((char16_t) (0xD800 + (cp >> 10)));
+            u.push_back((char16_t) (0xDC00 + (cp & 0x3FF)));
+        } else {
+            u.push_back((char16_t) cp);
+        }
+    }
+    return env->NewString((const jchar *) u.data(), (jsize) u.size());
+}
+
+// Length of the longest prefix of s that ends on a complete UTF-8 character.
+size_t utf8_complete_prefix(const std::string &s) {
+    size_t n = s.size();
+    for (size_t back = 1; back <= 4 && back <= n; back++) {
+        unsigned char c = s[n - back];
+        if ((c & 0xC0) == 0x80) continue;  // continuation byte
+        int need = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 1;
+        return (int) back >= need ? n : n - back;
+    }
+    return n;
+}
+
+std::string json_escape(const std::string &s) {
+    std::string o;
+    for (char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if ((unsigned char) c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+                else o += c;
+        }
+    }
+    return o;
+}
+
+void free_threadpool() {
+    if (g.tp) {
+        if (g.ctx) llama_detach_threadpool(g.ctx);
+        if (g.tp_free) g.tp_free(g.tp);
+        g.tp = nullptr;
+    }
+}
+
+void free_context() {
+    free_threadpool();
+    if (g.ctx) { llama_free(g.ctx); g.ctx = nullptr; }
+    g.cached.clear();
+    g.n_ctx = 0;
+}
+
+// cpus: comma separated CPU ids ("4,5,6,7"); empty = let the OS decide.
+bool set_threads_locked(int n_threads, const std::string &cpus, int poll) {
+    if (!g.ctx) return false;
+    if (n_threads < 1) n_threads = 1;
+    free_threadpool();
+    g.n_threads = n_threads;
+    if (g.tp_new) {
+        ggml_threadpool_params p = ggml_threadpool_params_default(n_threads);
+        p.poll = (uint32_t) std::max(0, std::min(100, poll));
+        if (!cpus.empty()) {
+            std::stringstream ss(cpus);
+            std::string item;
+            bool any = false;
+            while (std::getline(ss, item, ',')) {
+                int id = atoi(item.c_str());
+                if (id >= 0 && id < GGML_MAX_N_THREADS) { p.cpumask[id] = true; any = true; }
+            }
+            if (!any) memset(p.cpumask, 0, sizeof(p.cpumask));
+        }
+        // Always pass an explicit mask: ggml pins the calling thread when a mask
+        // is set, so an empty mask after a narrow one would leave it pinned.
+        bool any_set = false;
+        for (int i = 0; i < GGML_MAX_N_THREADS; i++) any_set |= p.cpumask[i];
+        if (!any_set) {
+            long n_cpu = sysconf(_SC_NPROCESSORS_CONF);
+            for (long i = 0; i < n_cpu && i < GGML_MAX_N_THREADS; i++) p.cpumask[i] = true;
+        }
+        p.strict_cpu = false;  // threads float inside the mask
+        g.tp = g.tp_new(&p);
+        if (g.tp) llama_attach_threadpool(g.ctx, g.tp, g.tp);
+    }
+    llama_set_n_threads(g.ctx, n_threads, n_threads);
+    return true;
+}
+
+int decode_tokens(const std::vector<llama_token> &toks, int start, int pos0, bool want_last_logit) {
+    common_batch batch(g.ctx);
+    for (int i = start; i < (int) toks.size(); i += g.n_batch) {
+        if (g_cancel.load()) return -2;
+        int n = std::min(g.n_batch, (int) toks.size() - i);
+        batch.clear();
+        for (int j = 0; j < n; j++) {
+            bool last = want_last_logit && (i + j == (int) toks.size() - 1);
+            batch.add(toks[i + j], pos0 + (i - start) + j, 0, last);
+        }
+        int rc = llama_process(g.ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        if (rc != 0) return rc;
+    }
+    return 0;
+}
+
+std::string format_prompt(const std::vector<common_chat_msg> &msgs, bool thinking,
+                          std::vector<std::string> &stops) {
+    common_chat_templates_inputs in;
+    in.messages = msgs;
+    in.add_generation_prompt = true;
+    in.enable_thinking = thinking;
+    in.chat_template_kwargs["enable_thinking"] = thinking ? "true" : "false";
+    try {
+        in.use_jinja = true;
+        auto p = common_chat_templates_apply(g.tmpls.get(), in);
+        stops = p.additional_stops;
+        return p.prompt.str();
+    } catch (const std::exception &e) {
+        LOGW("jinja template failed (%s), using legacy template", e.what());
+    }
+    in.use_jinja = false;
+    auto p = common_chat_templates_apply(g.tmpls.get(), in);
+    stops = p.additional_stops;
+    return p.prompt.str();
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT void JNICALL JNI_FN(init)(JNIEnv *env, jclass, jstring jlibdir) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    static bool done = false;
+    if (done) return;
+    std::string dir = jstr(env, jlibdir);
+    llama_log_set([](ggml_log_level level, const char *text, void *) {
+        if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) LOGW("%s", text);
+    }, nullptr);
+    if (!dir.empty()) ggml_backend_load_all_from_path(dir.c_str());
+    else ggml_backend_load_all();
+    llama_backend_init();
+    ggml_backend_reg_t cpu = ggml_backend_reg_by_name("CPU");
+    if (cpu) {
+        g.tp_new = (tp_new_fn *) ggml_backend_reg_get_proc_address(cpu, "ggml_threadpool_new");
+        g.tp_free = (tp_free_fn *) ggml_backend_reg_get_proc_address(cpu, "ggml_threadpool_free");
+    }
+    done = true;
+    LOGI("backend ready; threadpool api %s", g.tp_new ? "yes" : "no");
+}
+
+JNIEXPORT jstring JNICALL JNI_FN(systemInfo)(JNIEnv *env, jclass) {
+    return to_jstring(env, llama_print_system_info());
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(loadModel)(JNIEnv *env, jclass, jstring jpath, jboolean use_mmap, jboolean repack) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    free_context();
+    g.tmpls.reset();
+    if (g.model) { llama_model_free(g.model); g.model = nullptr; }
+    std::string path = jstr(env, jpath);
+    auto mp = llama_model_default_params();
+    mp.load_mode = use_mmap ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
+    // repacking speeds up ARM kernels but copies weights out of the mmap
+    mp.use_extra_bufts = repack;
+    mp.n_gpu_layers = 0;
+    g.model = llama_model_load_from_file(path.c_str(), mp);
+    if (!g.model) {
+        g.last_error = "Could not load model (file damaged or format not supported)";
+        return JNI_FALSE;
+    }
+    g.tmpls = common_chat_templates_init(g.model, "");
+    return JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL JNI_FN(modelInfo)(JNIEnv *env, jclass) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (!g.model) return to_jstring(env, "{}");
+    char desc[256];
+    llama_model_desc(g.model, desc, sizeof desc);
+    int n_layer = llama_model_n_layer(g.model);
+    int n_embd = llama_model_n_embd(g.model);
+    int n_head = llama_model_n_head(g.model);
+    int n_head_kv = llama_model_n_head_kv(g.model);
+    double kv_per_tok = n_head > 0 ? 2.0 * n_layer * ((double) n_embd / n_head) * n_head_kv * 2.0 : 0;
+    std::ostringstream o;
+    o << "{\"desc\":\"" << json_escape(desc) << "\""
+      << ",\"size_bytes\":" << llama_model_size(g.model)
+      << ",\"n_params\":" << llama_model_n_params(g.model)
+      << ",\"n_ctx_train\":" << llama_model_n_ctx_train(g.model)
+      << ",\"n_layer\":" << n_layer
+      << ",\"kv_bytes_per_token\":" << (long long) kv_per_tok
+      << ",\"has_template\":" << (common_chat_templates_was_explicit(g.tmpls.get()) ? "true" : "false")
+      << "}";
+    return to_jstring(env, o.str());
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(createContext)(JNIEnv *env, jclass, jint n_ctx, jint n_batch,
+                                                 jint n_threads, jstring jcpus, jint poll) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (!g.model) { g.last_error = "No model loaded"; return JNI_FALSE; }
+    free_context();
+    auto cp = llama_context_default_params();
+    cp.n_ctx = n_ctx;
+    cp.n_batch = n_batch;
+    cp.n_ubatch = n_batch;
+    cp.n_seq_max = 1;
+    cp.n_threads = n_threads;
+    cp.n_threads_batch = n_threads;
+    cp.no_perf = false;
+    g.ctx = llama_init_from_model(g.model, cp);
+    if (!g.ctx) { g.last_error = "Not enough memory for this context size"; return JNI_FALSE; }
+    g.n_ctx = (int) llama_n_ctx(g.ctx);
+    g.n_batch = n_batch;
+    set_threads_locked(n_threads, jstr(env, jcpus), poll);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL JNI_FN(setThreads)(JNIEnv *env, jclass, jint n_threads, jstring jcpus, jint poll) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    return set_threads_locked(n_threads, jstr(env, jcpus), poll) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL JNI_FN(cancel)(JNIEnv *, jclass) { g_cancel.store(true); }
+
+JNIEXPORT jstring JNICALL JNI_FN(lastError)(JNIEnv *env, jclass) { return to_jstring(env, g.last_error); }
+
+JNIEXPORT void JNICALL JNI_FN(unload)(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    free_context();
+    g.tmpls.reset();
+    if (g.model) { llama_model_free(g.model); g.model = nullptr; }
+}
+
+JNIEXPORT void JNICALL JNI_FN(clearCache)(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (g.ctx) llama_memory_clear(llama_get_memory(g.ctx), true);
+    g.cached.clear();
+}
+
+// llama-bench style speed test on the current context.
+// Returns {"pp_tps":..,"pp_sd":..,"tg_tps":..,"tg_sd":..}
+JNIEXPORT jstring JNICALL JNI_FN(bench)(JNIEnv *env, jclass, jint pp, jint tg, jint reps) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    g_cancel.store(false);
+    if (!g.ctx) return to_jstring(env, "{\"error\":\"no context\"}");
+    const llama_vocab *vocab = llama_model_get_vocab(g.model);
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    auto *mem = llama_get_memory(g.ctx);
+    pp = std::min<int>(pp, g.n_ctx - 1);
+    tg = std::min<int>(tg, g.n_ctx - 1);
+    std::vector<double> pps, tgs;
+    std::vector<llama_token> toks(pp);
+    unsigned seed = 1234;
+    // warm-up: one tiny decode so first-run page faults don't count
+    {
+        llama_memory_clear(mem, true);
+        std::vector<llama_token> w = {llama_vocab_bos(vocab) >= 0 ? llama_vocab_bos(vocab) : 0};
+        decode_tokens(w, 0, 0, true);
+    }
+    for (int r = 0; r < reps && !g_cancel.load(); r++) {
+        for (auto &t : toks) { seed = seed * 1103515245 + 12345; t = (llama_token) ((seed >> 8) % n_vocab); }
+        if (pp > 0) {
+            llama_memory_clear(mem, true);
+            double t0 = now_ms();
+            if (decode_tokens(toks, 0, 0, true) != 0) break;
+            pps.push_back(pp / ((now_ms() - t0) / 1000.0));
+        }
+        if (tg > 0) {
+            llama_memory_clear(mem, true);
+            common_batch b(g.ctx);
+            double t0 = now_ms();
+            bool ok = true;
+            for (int i = 0; i < tg && !g_cancel.load(); i++) {
+                b.clear();
+                b.add(toks.empty() ? 1 : toks[i % toks.size()], i, 0, true);
+                if (llama_process(g.ctx, LLAMA_PROCESS_TYPE_DECODE, b.get()) != 0) { ok = false; break; }
+            }
+            if (!ok) break;
+            tgs.push_back(tg / ((now_ms() - t0) / 1000.0));
+        }
+    }
+    llama_memory_clear(mem, true);
+    g.cached.clear();
+    auto stat = [](const std::vector<double> &v, double &avg, double &sd) {
+        avg = 0; sd = 0;
+        if (v.empty()) return;
+        for (double x : v) avg += x;
+        avg /= v.size();
+        for (double x : v) sd += (x - avg) * (x - avg);
+        sd = v.size() > 1 ? std::sqrt(sd / (v.size() - 1)) : 0;
+    };
+    double pa, ps, ta, ts;
+    stat(pps, pa, ps);
+    stat(tgs, ta, ts);
+    std::ostringstream o;
+    o << "{\"pp_tps\":" << pa << ",\"pp_sd\":" << ps << ",\"tg_tps\":" << ta << ",\"tg_sd\":" << ts
+      << ",\"cancelled\":" << (g_cancel.load() ? "true" : "false") << "}";
+    return to_jstring(env, o.str());
+}
+
+// Chat completion with KV-cache prefix reuse.
+// callback: object with `boolean onToken(String piece)`; return false to stop.
+// Returns a JSON object with timing stats.
+JNIEXPORT jstring JNICALL JNI_FN(chat)(JNIEnv *env, jclass, jobjectArray jroles, jobjectArray jcontents,
+                                       jint max_tokens, jfloat temp, jfloat top_p, jint top_k,
+                                       jint seed, jboolean thinking, jobject callback) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    g_cancel.store(false);
+    if (!g.ctx) return to_jstring(env, "{\"error\":\"No model loaded\",\"finish\":\"error\"}");
+    const double t_start = now_ms();
+
+    std::vector<common_chat_msg> msgs;
+    jsize n = env->GetArrayLength(jroles);
+    for (jsize i = 0; i < n; i++) {
+        common_chat_msg m;
+        auto r = (jstring) env->GetObjectArrayElement(jroles, i);
+        auto c = (jstring) env->GetObjectArrayElement(jcontents, i);
+        m.role = jstr(env, r);
+        m.content = jstr(env, c);
+        env->DeleteLocalRef(r);
+        env->DeleteLocalRef(c);
+        msgs.push_back(std::move(m));
+    }
+
+    // Format + tokenize; drop the oldest turns until the prompt leaves room to answer.
+    std::vector<std::string> stops;
+    std::vector<llama_token> toks;
+    int dropped = 0;
+    const int reserve = std::min<int>(std::max<int>(max_tokens, 64), g.n_ctx / 2);
+    while (true) {
+        std::string prompt;
+        try {
+            prompt = format_prompt(msgs, thinking, stops);
+        } catch (const std::exception &e) {
+            g.last_error = std::string("chat template error: ") + e.what();
+            return to_jstring(env, "{\"error\":\"" + json_escape(g.last_error) + "\",\"finish\":\"error\"}");
+        }
+        toks = common_tokenize(g.ctx, prompt, true, true);
+        if ((int) toks.size() + reserve <= g.n_ctx) break;
+        size_t first = (!msgs.empty() && msgs[0].role == "system") ? 1 : 0;
+        if (msgs.size() <= first + 1) {
+            // a single message that is too long: keep its tail
+            int keep = std::max(16, g.n_ctx - reserve);
+            toks.erase(toks.begin(), toks.end() - std::min<int>(keep, (int) toks.size()));
+            break;
+        }
+        msgs.erase(msgs.begin() + first);
+        dropped++;
+    }
+
+    // Reuse the KV cache for the shared prefix.
+    auto *mem = llama_get_memory(g.ctx);
+    size_t n_past = 0;
+    while (n_past < g.cached.size() && n_past < toks.size() && g.cached[n_past] == toks[n_past]) n_past++;
+    if (n_past == toks.size() && n_past > 0) n_past--;  // need logits for the last prompt token
+    if (!llama_memory_seq_rm(mem, 0, (llama_pos) n_past, -1)) {
+        llama_memory_clear(mem, true);
+        n_past = 0;
+    }
+    g.cached.assign(toks.begin(), toks.begin() + n_past);
+
+    const double t_pf0 = now_ms();
+    int rc = decode_tokens(toks, (int) n_past, (int) n_past, true);
+    if (rc != 0) {
+        llama_memory_clear(mem, true);
+        g.cached.clear();
+        bool cancelled = rc == -2;
+        return to_jstring(env, std::string("{\"error\":\"") + (cancelled ? "cancelled" : "decode failed") +
+                                   "\",\"finish\":\"" + (cancelled ? "cancelled" : "error") + "\"}");
+    }
+    g.cached = toks;
+    const double prefill_ms = now_ms() - t_pf0;
+    const int n_prompt_eval = (int) (toks.size() - n_past);
+
+    common_params_sampling sp;
+    sp.temp = temp;
+    sp.top_p = top_p;
+    sp.top_k = top_k;
+    sp.seed = seed < 0 ? LLAMA_DEFAULT_SEED : (uint32_t) seed;
+    common_sampler *smpl = common_sampler_init(g.model, sp);
+
+    jclass cbcls = callback ? env->GetObjectClass(callback) : nullptr;
+    jmethodID onToken = cbcls ? env->GetMethodID(cbcls, "onToken", "(Ljava/lang/String;)Z") : nullptr;
+
+    const llama_vocab *vocab = llama_model_get_vocab(g.model);
+    std::string pending, all;
+    std::string finish = "length";
+    double t_first = -1;
+    int n_gen = 0;
+    const double t_dec0 = now_ms();
+    int limit = std::min<int>(max_tokens, g.n_ctx - (int) toks.size() - 1);
+    common_batch batch(g.ctx);
+
+    for (int i = 0; i < limit; i++) {
+        if (g_cancel.load()) { finish = "cancelled"; break; }
+        llama_token id = common_sampler_sample(smpl, g.ctx, -1);
+        common_sampler_accept(smpl, id, true);
+        if (llama_vocab_is_eog(vocab, id)) { finish = "stop"; break; }
+        n_gen++;
+        std::string piece = common_token_to_piece(g.ctx, id, false);
+        pending += piece;
+        all += piece;
+
+        bool stop_hit = false;
+        for (auto &s : stops) {
+            if (!s.empty() && all.size() >= s.size() && all.compare(all.size() - s.size(), s.size(), s) == 0) {
+                stop_hit = true;
+                size_t cut = std::min(pending.size(), s.size());
+                pending.erase(pending.size() - cut);
+                break;
+            }
+        }
+        size_t ok = utf8_complete_prefix(pending);
+        if (ok > 0 && onToken) {
+            if (t_first < 0) t_first = now_ms();
+            jstring js = to_jstring(env, pending.substr(0, ok));
+            jboolean go = env->CallBooleanMethod(callback, onToken, js);
+            env->DeleteLocalRef(js);
+            if (env->ExceptionCheck()) { env->ExceptionClear(); go = JNI_FALSE; }
+            pending.erase(0, ok);
+            if (!go) { finish = "cancelled"; break; }
+        }
+        if (stop_hit) { finish = "stop"; break; }
+
+        batch.clear();
+        batch.add(id, (llama_pos) g.cached.size(), 0, true);
+        if (llama_process(g.ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { finish = "error"; break; }
+        g.cached.push_back(id);
+    }
+    if (!pending.empty() && onToken && finish != "cancelled") {
+        jstring js = to_jstring(env, pending);
+        env->CallBooleanMethod(callback, onToken, js);
+        env->DeleteLocalRef(js);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    common_sampler_free(smpl);
+    const double decode_ms = now_ms() - t_dec0;
+
+    std::ostringstream o;
+    o << "{\"prompt_tokens\":" << toks.size()
+      << ",\"cached_tokens\":" << n_past
+      << ",\"prefill_tokens\":" << n_prompt_eval
+      << ",\"prefill_ms\":" << prefill_ms
+      << ",\"gen_tokens\":" << n_gen
+      << ",\"decode_ms\":" << decode_ms
+      << ",\"ttft_ms\":" << (t_first < 0 ? -1 : t_first - t_start)
+      << ",\"dropped_messages\":" << dropped
+      << ",\"n_ctx\":" << g.n_ctx
+      << ",\"finish\":\"" << finish << "\"}";
+    return to_jstring(env, o.str());
+}
+
+}  // extern "C"

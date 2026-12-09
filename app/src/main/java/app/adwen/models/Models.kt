@@ -1,0 +1,194 @@
+package app.adwen.models
+
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class CatalogModel(
+    val id: String, val name: String, val family: String, val params: String, val quant: String,
+    val sizeMb: Int, val kvKbPerToken: Int, val url: String, val license: String,
+    val thinking: Boolean, val recommended: Boolean, val notes: String,
+) {
+    val fileName get() = url.substringAfterLast('/').substringBefore('?')
+
+    companion object {
+        fun parse(o: JSONObject) = CatalogModel(
+            o.getString("id"), o.getString("name"), o.optString("family"), o.optString("params"),
+            o.optString("quant"), o.optInt("size_mb"), o.optInt("kv_kb_per_token", 64), o.getString("url"),
+            o.optString("license"), o.optBoolean("thinking"), o.optBoolean("recommended"), o.optString("notes"),
+        )
+    }
+}
+
+data class LocalModel(val file: File, val catalog: CatalogModel?) {
+    val name get() = catalog?.name ?: file.nameWithoutExtension
+    val sizeMb get() = (file.length() / 1_000_000).toInt()
+    val path: String get() = file.absolutePath
+}
+
+/** Free RAM needed to run a model: weights + KV cache + compute buffers + app. Same idea as bench.py. */
+fun ramNeededMb(fileMb: Int, nCtx: Int, kvKbPerToken: Int = 64): Int =
+    fileMb + (nCtx.toLong() * kvKbPerToken / 1024).toInt() + RAM_HEADROOM_MB
+
+const val RAM_HEADROOM_MB = 250
+
+/**
+ * Models on the device, the catalog of models to download, and downloads.
+ * Files live in the app's own folder (Android/data/app.adwen/files/models),
+ * so no storage permission is needed and uninstalling removes them.
+ */
+class ModelStore(private val context: Context) {
+    val dir: File = (context.getExternalFilesDir("models") ?: File(context.filesDir, "models")).apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("downloads", Context.MODE_PRIVATE)
+    private val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    private val cacheFile = File(context.filesDir, "catalog.json")
+
+    var catalog: List<CatalogModel> = loadCatalog()
+        private set
+
+    private fun loadCatalog(): List<CatalogModel> {
+        val text = cacheFile.takeIf { it.exists() }?.readText()
+            ?: context.assets.open("catalog.json").bufferedReader().readText()
+        return try { parseCatalog(text) } catch (_: Exception) {
+            parseCatalog(context.assets.open("catalog.json").bufferedReader().readText())
+        }
+    }
+
+    private fun parseCatalog(text: String): List<CatalogModel> {
+        val arr = JSONObject(text).getJSONArray("models")
+        return (0 until arr.length()).map { CatalogModel.parse(arr.getJSONObject(it)) }
+    }
+
+    /** Fetch the newest catalog from the website. Fails quietly when offline. */
+    suspend fun refreshCatalog(url: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 5000; c.readTimeout = 5000
+            val text = c.inputStream.bufferedReader().readText()
+            val parsed = parseCatalog(text)
+            if (parsed.isNotEmpty()) { cacheFile.writeText(text); catalog = parsed; true } else false
+        } catch (_: Exception) { false }
+    }
+
+    fun local(): List<LocalModel> = (dir.listFiles() ?: emptyArray())
+        .filter { it.name.endsWith(".gguf", true) && it.length() > 0 }
+        .sortedBy { it.length() }
+        .map { f -> LocalModel(f, catalog.firstOrNull { it.fileName == f.name }) }
+
+    fun delete(m: LocalModel) { m.file.delete() }
+
+    // ---- downloads -------------------------------------------------------
+
+    data class Progress(val id: Long, val modelFile: String, val doneBytes: Long, val totalBytes: Long,
+                        val status: Int, val reason: Int)
+
+    fun startDownload(url: String, fileName: String, title: String, wifiOnly: Boolean): Long {
+        val part = "$fileName.part"
+        File(dir, part).delete()
+        val req = DownloadManager.Request(Uri.parse(url))
+            .setTitle(title)
+            .setDescription("Adwen model download")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+            .setDestinationInExternalFilesDir(context, "models", part)
+            .setAllowedOverMetered(!wifiOnly)
+            .setAllowedOverRoaming(false)
+        val id = dm.enqueue(req)
+        prefs.edit().putString(id.toString(), fileName).apply()
+        return id
+    }
+
+    /** Progress of every download we started. Finished ones are moved into place. */
+    fun pollDownloads(): List<Progress> {
+        val ids = prefs.all.keys.mapNotNull { it.toLongOrNull() }
+        if (ids.isEmpty()) return emptyList()
+        val out = ArrayList<Progress>()
+        val seen = HashSet<Long>()
+        dm.query(DownloadManager.Query().setFilterById(*ids.toLongArray()))?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))
+                val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                val name = prefs.getString(id.toString(), null) ?: continue
+                seen += id
+                if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                    val part = File(dir, "$name.part")
+                    if (part.exists()) part.renameTo(File(dir, name))
+                    forget(id)
+                } else if (status == DownloadManager.STATUS_FAILED) {
+                    File(dir, "$name.part").delete()
+                    forget(id)
+                }
+                out += Progress(id, name, done, total, status, reason)
+            }
+        }
+        ids.filter { it !in seen }.forEach { forget(it) }  // cleared by the system
+        return out
+    }
+
+    fun cancelDownload(id: Long) {
+        val name = prefs.getString(id.toString(), null)
+        dm.remove(id)
+        name?.let { File(dir, "$it.part").delete() }
+        forget(id)
+    }
+
+    private fun forget(id: Long) = prefs.edit().remove(id.toString()).apply()
+
+    /** Copy a .gguf the user picked (Files app, SD card, Bluetooth...) into the models folder. */
+    suspend fun importFile(uri: Uri, onProgress: (Long, Long) -> Unit): File? = withContext(Dispatchers.IO) {
+        val cr = context.contentResolver
+        var name = "imported.gguf"
+        var size = -1L
+        cr.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { name = c.getString(it) }
+                c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 }?.let { size = c.getLong(it) }
+            }
+        }
+        if (!name.endsWith(".gguf", true)) name += ".gguf"
+        val tmp = File(dir, "$name.part")
+        try {
+            cr.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(1 shl 20)
+                    var done = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        onProgress(done, size)
+                    }
+                }
+            } ?: return@withContext null
+            val dest = File(dir, name)
+            tmp.renameTo(dest)
+            dest
+        } catch (e: Exception) {
+            tmp.delete()
+            null
+        }
+    }
+
+    fun freeStorageMb(): Long = dir.usableSpace / 1_000_000
+
+    companion object {
+        fun reasonText(reason: Int): String = when (reason) {
+            DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "waiting for internet"
+            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "waiting for Wi-Fi"
+            DownloadManager.PAUSED_WAITING_TO_RETRY -> "retrying"
+            DownloadManager.ERROR_INSUFFICIENT_SPACE -> "not enough storage"
+            DownloadManager.ERROR_HTTP_DATA_ERROR, DownloadManager.ERROR_CANNOT_RESUME -> "connection lost"
+            else -> ""
+        }
+    }
+}

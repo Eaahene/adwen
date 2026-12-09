@@ -1,0 +1,230 @@
+package app.adwen
+
+import android.app.Application
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.adwen.bench.BenchSummary
+import app.adwen.bench.Benchmark
+import app.adwen.bench.QuestionResult
+import app.adwen.bench.ResultsDir
+import app.adwen.device.Device
+import app.adwen.engine.ChatMsg
+import app.adwen.engine.ChatStats
+import app.adwen.engine.Engine
+import app.adwen.engine.GenOptions
+import app.adwen.engine.RunConfig
+import app.adwen.engine.stripThinking
+import app.adwen.models.CatalogModel
+import app.adwen.models.LocalModel
+import app.adwen.models.ModelStore
+import app.adwen.tune.AutoTuner
+import app.adwen.tune.TuneResult
+import app.adwen.tune.TuneStore
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class UiMsg(val role: String, val text: String, val stats: ChatStats? = null)
+
+data class TaskState(val running: Boolean = false, val label: String = "", val progress: Float = 0f,
+                     val lines: List<String> = emptyList())
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val ctx: Context get() = getApplication()
+    val store = ModelStore(app)
+    private val tuneStore = TuneStore(app)
+    private val tuner = AutoTuner(app)
+    private val benchmark = Benchmark(app)
+    val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    val catalog = MutableStateFlow(store.catalog)
+    val local = MutableStateFlow(store.local())
+    val downloads = MutableStateFlow<List<ModelStore.Progress>>(emptyList())
+    val freeRam = MutableStateFlow(Device.freeRamMb(app))
+    val totalRam = Device.totalRamMb(app)
+    val importing = MutableStateFlow<String?>(null)
+    val message = MutableStateFlow<String?>(null)
+
+    val messages = MutableStateFlow<List<UiMsg>>(emptyList())
+    val generating = MutableStateFlow(false)
+    val tune = MutableStateFlow(TaskState())
+    val bench = MutableStateFlow(TaskState())
+    val lastBench = MutableStateFlow<BenchSummary?>(null)
+    val results = MutableStateFlow(ResultsDir.all(app))
+
+    var systemPrompt = settings.getString("system_prompt", null) ?: benchmark.systemPrompt()
+        set(v) { field = v; settings.edit().putString("system_prompt", v).apply() }
+    var thinking = settings.getBoolean("thinking", false)
+        set(v) { field = v; settings.edit().putBoolean("thinking", v).apply() }
+    var maxTokens = settings.getInt("max_tokens", 512)
+        set(v) { field = v; settings.edit().putInt("max_tokens", v).apply() }
+    var wifiOnly = settings.getBoolean("wifi_only", false)
+        set(v) { field = v; settings.edit().putBoolean("wifi_only", v).apply() }
+
+    private var genJob: Job? = null
+    private var taskJob: Job? = null
+
+    init {
+        Engine.init(app)
+        viewModelScope.launch {
+            if (store.refreshCatalog(BuildConfig.CATALOG_URL)) catalog.value = store.catalog
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                freeRam.value = Device.freeRamMb(ctx)
+                val d = store.pollDownloads()
+                if (d.any { it.status == DownloadManager.STATUS_SUCCESSFUL || it.status == DownloadManager.STATUS_FAILED } ||
+                    d.size != downloads.value.size) refreshLocal()
+                d.firstOrNull { it.status == DownloadManager.STATUS_FAILED }?.let {
+                    message.value = "Download of ${it.modelFile} failed ${ModelStore.reasonText(it.reason)}".trim()
+                }
+                downloads.value = d.filter { it.status != DownloadManager.STATUS_SUCCESSFUL && it.status != DownloadManager.STATUS_FAILED }
+                delay(if (downloads.value.isEmpty()) 4000 else 1000)
+            }
+        }
+        // reload the last model on start
+        settings.getString("last_model", null)?.let { path ->
+            local.value.firstOrNull { it.path == path }?.let { load(it) }
+        }
+    }
+
+    fun refreshLocal() { local.value = store.local(); results.value = ResultsDir.all(ctx) }
+
+    fun tuned(m: LocalModel): TuneResult? = tuneStore.get(m)
+
+    fun download(c: CatalogModel) {
+        val needMb = c.sizeMb + 50
+        if (store.freeStorageMb() < needMb) { message.value = "Not enough storage: need $needMb MB"; return }
+        store.startDownload(c.url, c.fileName, c.name, wifiOnly)
+        message.value = "Downloading ${c.name} (${c.sizeMb} MB). You can leave the app."
+        viewModelScope.launch { downloads.value = store.pollDownloads() }
+    }
+
+    fun downloadUrl(url: String) {
+        val clean = url.trim().replace("/blob/", "/resolve/")
+        if (!clean.startsWith("http") || !clean.substringBefore('?').endsWith(".gguf")) {
+            message.value = "Paste a direct link to a .gguf file"; return
+        }
+        val name = clean.substringBefore('?').substringAfterLast('/')
+        store.startDownload(clean, name, name, wifiOnly)
+        viewModelScope.launch { downloads.value = store.pollDownloads() }
+    }
+
+    fun cancelDownload(id: Long) { store.cancelDownload(id); viewModelScope.launch { downloads.value = store.pollDownloads() } }
+
+    fun importFile(uri: Uri) = viewModelScope.launch {
+        importing.value = "Copying…"
+        val f = store.importFile(uri) { done, total ->
+            importing.value = if (total > 0) "Copying ${done * 100 / total}%" else "Copying ${done / 1_000_000} MB"
+        }
+        importing.value = null
+        message.value = if (f != null) "Imported ${f.name}" else "Could not import that file"
+        refreshLocal()
+    }
+
+    fun delete(m: LocalModel) = viewModelScope.launch {
+        if (Engine.loaded.value?.path == m.path) Engine.unload()
+        store.delete(m); tuneStore.clear(m); refreshLocal()
+    }
+
+    fun configFor(m: LocalModel): RunConfig = tuneStore.get(m)?.config ?: tuner.defaultConfig(m)
+
+    /** Load a model. If it was never tuned on this device, tune it first (quick sweep). */
+    fun load(m: LocalModel, autoTune: Boolean = true) {
+        taskJob?.cancel()
+        taskJob = viewModelScope.launch {
+            settings.edit().putString("last_model", m.path).apply()
+            if (autoTune && tuneStore.get(m) == null) { runTune(m, quick = true); return@launch }
+            tune.value = TaskState(true, "Loading ${m.name}")
+            val err = Engine.load(m.path, m.name, configFor(m))
+            tune.value = TaskState()
+            if (err != null) message.value = "Could not load ${m.name}: $err"
+            messages.value = emptyList()
+        }
+    }
+
+    fun unload() = viewModelScope.launch { Engine.unload() }
+
+    fun startTune(m: LocalModel, quick: Boolean) {
+        taskJob?.cancel()
+        taskJob = viewModelScope.launch { runTune(m, quick) }
+    }
+
+    private suspend fun runTune(m: LocalModel, quick: Boolean) {
+        val lines = ArrayList<String>()
+        tune.value = TaskState(true, "Auto-tuning ${m.name}", 0f)
+        try {
+            val r = tuner.tune(m, quick) { label, p ->
+                lines += label
+                tune.value = TaskState(true, label, p, lines.toList())
+            }
+            tune.value = TaskState(false, "Tuned: ${"%.1f".format(r.tgTps)} tokens/s", 1f, lines.toList())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            Engine.cancel(); tune.value = TaskState(false, "Tuning stopped", 0f, lines); throw e
+        } catch (e: Exception) {
+            tune.value = TaskState(false, "Tuning failed: ${e.message}", 0f, lines)
+            Engine.load(m.path, m.name, tuner.defaultConfig(m))
+        }
+        refreshLocal()
+    }
+
+    fun runBenchmark(m: LocalModel, limit: Int?) {
+        taskJob?.cancel()
+        taskJob = viewModelScope.launch {
+            val lines = ArrayList<String>()
+            bench.value = TaskState(true, "Starting benchmark", 0f)
+            try {
+                val s = benchmark.run(m, configFor(m), limit = limit) { done, total, last: QuestionResult? ->
+                    last?.let {
+                        lines += "${it.q.id}: write ${"%.1f".format(it.decodeTps)} t/s · read ${"%.0f".format(it.prefillTps)} t/s · first word ${"%.1f".format(it.ttftS)} s"
+                    }
+                    bench.value = TaskState(true, "Question $done of $total", done.toFloat() / total, lines.toList())
+                }
+                lastBench.value = s
+                bench.value = TaskState(false, if (s.status == "ok") "Benchmark finished" else "Stopped: ${s.error}", 1f, lines)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                Engine.cancel(); bench.value = TaskState(false, "Benchmark stopped", 0f, lines); throw e
+            } catch (e: Exception) {
+                bench.value = TaskState(false, "Benchmark failed: ${e.message}", 0f, lines)
+            }
+            refreshLocal()
+        }
+    }
+
+    fun stopTask() { Engine.cancel(); taskJob?.cancel() }
+
+    fun send(text: String) {
+        if (text.isBlank() || generating.value) return
+        val history = messages.value + UiMsg("user", text.trim())
+        messages.value = history + UiMsg("assistant", "")
+        generating.value = true
+        genJob = viewModelScope.launch {
+            val chat = listOf(ChatMsg("system", systemPrompt)) + history.map { ChatMsg(it.role, it.text) }
+            val sb = StringBuilder()
+            var lastPush = 0L
+            val st = Engine.chat(chat, GenOptions(maxTokens = maxTokens, thinking = thinking)) { piece ->
+                sb.append(piece)
+                val now = System.currentTimeMillis()
+                if (now - lastPush > 80) {
+                    lastPush = now
+                    val shown = if (thinking) sb.toString() else stripThinking(sb.toString())
+                    messages.value = history + UiMsg("assistant", shown)
+                }
+                genJob?.isActive != false
+            }
+            val final = if (thinking) sb.toString() else stripThinking(sb.toString())
+            messages.value = history + UiMsg("assistant", final.ifEmpty { st.error ?: "(no answer)" }, st)
+            generating.value = false
+        }
+    }
+
+    fun stopGenerating() { Engine.cancel() }
+
+    fun newChat() { stopGenerating(); messages.value = emptyList() }
+}
