@@ -115,7 +115,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshLocal() {
-        profile.value = profiler.saved() local.value = store.local(); results.value = ResultsDir.all(ctx) }
+        profile.value = profiler.saved()
+        local.value = store.local()
+        results.value = ResultsDir.all(ctx)
+    }
 
     fun tuned(m: LocalModel): TuneResult? = tuneStore.get(m)
 
