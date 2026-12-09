@@ -97,6 +97,16 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
                     OutlinedButton(enabled = !running, onClick = { vm.runBenchmark(model, 4) }) { Text("Quick (4)") }
                 }
             }
+            if (model.isMoe) InfoCard {
+                Text("Expert streaming test", fontWeight = FontWeight.SemiBold)
+                Text("This is a mixture-of-experts model: only some experts are used per word, and the ones not in RAM " +
+                    "are read from storage. Adwen predicts which experts come next and reads them early. This test " +
+                    "answers 4 questions with prediction on and then off, and shows what it gains on this phone.",
+                    style = MaterialTheme.typography.bodySmall)
+                Button(enabled = !running, onClick = { vm.runStreamingTest(model) }, modifier = Modifier.padding(top = 8.dp)) {
+                    Text("Run streaming test")
+                }
+            }
             if (bench.label.isNotEmpty()) InfoCard {
                 Text(bench.label, fontWeight = FontWeight.Medium)
                 if (bench.running) LinearProgressIndicator(progress = { bench.progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))

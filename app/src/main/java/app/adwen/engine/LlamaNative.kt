@@ -22,6 +22,8 @@ object LlamaNative {
     @JvmStatic external fun unload()
     @JvmStatic external fun clearCache()
     @JvmStatic external fun bench(pp: Int, tg: Int, reps: Int): String
+    @JvmStatic external fun setExpertPrefetch(on: Boolean)
+    @JvmStatic external fun expertStats(reset: Boolean): String
     @JvmStatic external fun memBandwidth(mb: Int, threads: Int): Double
     @JvmStatic external fun storageBench(dir: String, mb: Int): String
     @JvmStatic external fun chat(

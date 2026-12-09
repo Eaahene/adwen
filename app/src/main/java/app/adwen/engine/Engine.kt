@@ -159,6 +159,12 @@ object Engine {
             ChatStats.parse(raw)
         }
 
+    /** Mixture-of-experts streaming counters since the last reset ({"moe":false} for dense models). */
+    suspend fun expertStats(reset: Boolean): JSONObject = exec("Stats") { JSONObject(LlamaNative.expertStats(reset)) }
+
+    /** Turn expert prediction/prefetch on or off (to measure what it gains). */
+    suspend fun setExpertPrefetch(on: Boolean) = exec("Settings") { LlamaNative.setExpertPrefetch(on) }
+
     /** Stop the current answer or speed test. Safe from any thread. */
     fun cancel() = LlamaNative.cancel()
 }

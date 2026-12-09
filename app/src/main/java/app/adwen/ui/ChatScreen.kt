@@ -102,6 +102,7 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
                                     (if (s.droppedMessages > 0) " · older messages dropped" else ""),
                                     style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
                             }
+                            m.note?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
                         }
                     }
                 }

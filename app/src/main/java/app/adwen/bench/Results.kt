@@ -127,7 +127,8 @@ object Report {
         "ttft_s_median_short" to "First word s (short)", "ttft_s_median_long" to "First word s (long)",
         "battery_start_pct" to "Battery start %", "battery_end_pct" to "Battery end %",
         "temp_start_c" to "Temp start °C", "temp_max_c" to "Temp max °C", "cpu_mhz_min_seen" to "Min CPU MHz",
-        "minutes_tested" to "Minutes", "error" to "Error",
+        "minutes_tested" to "Minutes", "expert_prefetch" to "Expert prefetch",
+        "expert_ram_hit" to "Experts already in RAM", "expert_prediction_hit" to "Experts predicted", "error" to "Error",
     )
     val QUICK_COLS = listOf(
         "model" to "Model", "threads" to "Threads", "cores" to "Cores", "n_batch" to "Batch",

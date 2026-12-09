@@ -22,7 +22,8 @@ data class QuestionResult(val q: Question, val answer: String, val prefillTps: D
 data class BenchSummary(val model: String, val status: String, val decodeMedian: Double?,
                         val prefillShort: Double?, val ttftShort: Double?, val peakRssMb: Int?,
                         val batteryUsedPct: Int?, val tempMaxC: Double?, val minutes: Double,
-                        val resultsDir: ResultsDir, val error: String?)
+                        val resultsDir: ResultsDir, val error: String?,
+                        val expertRamHit: Double? = null, val expertPredictionHit: Double? = null)
 
 /**
  * The 16-question NaCCA benchmark from bench.py, run inside the app.
@@ -48,10 +49,11 @@ class Benchmark(private val context: Context) {
     }
 
     suspend fun run(
-        model: LocalModel, cfg: RunConfig, maxTokens: Int = 256, limit: Int? = null, minTokS: Double = 0.5,
+        model: LocalModel, cfg: RunConfig, maxTokens: Int = 256, limit: Int? = null, minTokS: Double = 0.3,
+        prefetch: Boolean = true, tag: String = "bench",
         onProgress: (done: Int, total: Int, last: QuestionResult?) -> Unit,
     ): BenchSummary {
-        val res = ResultsDir.create(context, "bench")
+        val res = ResultsDir.create(context, tag)
         val qs = questions().let { if (limit != null) it.take(limit) else it }
         val system = systemPrompt()
         val dev = Device.info(context).put("mode", "device").put("n_prompts", qs.size)
@@ -60,7 +62,8 @@ class Benchmark(private val context: Context) {
 
         val reqFields = listOf("model", "threads", "phase", "prompt_id", "subject", "kind", "prompt_tokens",
             "prefill_ms", "prefill_tok_s", "gen_tokens", "decode_ms", "decode_tok_s", "ttft_s", "total_s",
-            "finish", "thinking_seen", "rss_after_mb", "swap_mb", "major_faults", "temp_c", "cpu_mhz_max", "error")
+            "finish", "thinking_seen", "rss_after_mb", "swap_mb", "major_faults", "temp_c", "cpu_mhz_max",
+            "expert_prefetch", "expert_ram_hit", "expert_prediction_hit", "error")
 
         val free = Device.freeRamMb(context)
         val need = ramNeededMb(model.catalog, model.sizeMb, cfg.nCtx)
@@ -69,6 +72,9 @@ class Benchmark(private val context: Context) {
         val temps = ArrayList<Double>()
         val freqs = ArrayList<Int>()
         val results = ArrayList<QuestionResult>()
+        var expertRam = 0.0
+        var expertPred = 0.0
+        var expertN = 0
         var status = "ok"
         var error: String? = null
 
@@ -77,10 +83,12 @@ class Benchmark(private val context: Context) {
         val loadS = (System.currentTimeMillis() - tLoad) / 1000.0
         if (loadErr != null) { status = "failed"; error = loadErr }
         else {
+            Engine.setExpertPrefetch(prefetch)
             Engine.chat(listOf(ChatMsg("user", "Say hello.")), GenOptions(maxTokens = 8)) { true } // warm-up
             for ((i, q) in qs.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val f0 = Device.majorFaults()
+                Engine.expertStats(reset = true)
                 val text = StringBuilder()
                 val tq = System.currentTimeMillis()
                 val st = Engine.chat(messages(q, system), GenOptions(maxTokens = q.maxTokens ?: maxTokens, temperature = 0.3f, seed = 42)) {
@@ -88,6 +96,10 @@ class Benchmark(private val context: Context) {
                 }
                 val totalS = (System.currentTimeMillis() - tq) / 1000.0
                 val thinking = text.contains("<think>")
+                val ex = Engine.expertStats(reset = true)
+                if (ex.optBoolean("moe")) {
+                    expertRam += ex.optDouble("ram_hit"); expertPred += ex.optDouble("prediction_hit"); expertN++
+                }
                 val mem = Device.processMem()
                 val temp = Device.maxThermalC() ?: Device.battery(context).tempC
                 temp?.let { temps += it }
@@ -103,7 +115,11 @@ class Benchmark(private val context: Context) {
                     "total_s" to totalS, "finish" to st.finish, "thinking_seen" to thinking,
                     "rss_after_mb" to mem["rss_mb"], "swap_mb" to mem["swap_mb"],
                     "major_faults" to Device.majorFaults()?.let { f -> f0?.let { f - it } },
-                    "temp_c" to temp, "cpu_mhz_max" to freqs.lastOrNull(), "error" to st.error,
+                    "temp_c" to temp, "cpu_mhz_max" to freqs.lastOrNull(),
+                    "expert_prefetch" to (if (ex.optBoolean("moe")) prefetch else null),
+                    "expert_ram_hit" to (if (ex.optBoolean("moe")) ex.optDouble("ram_hit") else null),
+                    "expert_prediction_hit" to (if (ex.optBoolean("moe")) ex.optDouble("prediction_hit") else null),
+                    "error" to st.error,
                 ))
                 res.appendJsonl("answers.jsonl", JSONObject().put("model", model.name).put("id", q.id)
                     .put("subject", q.subject).put("kind", q.kind).put("question", q.question)
@@ -137,7 +153,11 @@ class Benchmark(private val context: Context) {
             "battery_pct_per_hour" to if (minutes >= 10 && b0.percent != null && b1.percent != null)
                 ((b0.percent - b1.percent) / minutes * 60) else null,
             "temp_start_c" to b0.tempC, "temp_max_c" to temps.maxOrNull(), "cpu_mhz_min_seen" to freqs.minOrNull(),
-            "minutes_tested" to minutes, "error" to error,
+            "minutes_tested" to minutes,
+            "expert_prefetch" to (if (expertN > 0) prefetch else null),
+            "expert_ram_hit" to (if (expertN > 0) expertRam / expertN else null),
+            "expert_prediction_hit" to (if (expertN > 0) expertPred / expertN else null),
+            "error" to error,
         )
         res.appendCsv("summary.csv", sum.keys.toList(), sum)
         res.file("summary.json").writeText(JSONObject(sum).toString(2))
@@ -145,6 +165,7 @@ class Benchmark(private val context: Context) {
         return BenchSummary(model.name, status, med(results.map { it.decodeTps }), med(short.map { it.prefillTps }),
             med(short.map { it.ttftS }), peak,
             if (b0.percent != null && b1.percent != null) b0.percent - b1.percent else null,
-            temps.maxOrNull(), (minutes * 10).roundToInt() / 10.0, res, error)
+            temps.maxOrNull(), (minutes * 10).roundToInt() / 10.0, res, error,
+            if (expertN > 0) expertRam / expertN else null, if (expertN > 0) expertPred / expertN else null)
     }
 }

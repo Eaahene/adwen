@@ -24,6 +24,10 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "sampling.h"
+#include "gguf.h"
+#include <sys/mman.h>
+#include <fstream>
+#include <unordered_map>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -221,6 +225,226 @@ std::string format_prompt(const std::vector<common_chat_msg> &msgs, bool thinkin
     return p.prompt.str();
 }
 
+
+// ---------------------------------------------------------------------------
+// Expert streaming for mixture-of-experts models (Magnitude's tiering idea,
+// with RAM as the fast tier and flash storage as the slow one).
+//
+// The model file stays memory-mapped, so experts not in RAM are paged in from
+// storage when used. On top of that:
+//  * expert byte ranges get MADV_RANDOM, so a page fault reads only the expert
+//    it needs instead of a large sequential readahead window;
+//  * an eval callback sees which experts each layer's router picks, as soon
+//    as it picks them, and issues MADV_WILLNEED for all of them at once (many
+//    reads in flight instead of one page fault at a time);
+//  * a predictor learns which experts follow which (layer L -> L+1, L+2) and
+//    which experts the previous token used, and prefetches the likely ones
+//    for the next layers before the router gets there;
+//  * mincore() measures how often a used expert was already in RAM.
+// ---------------------------------------------------------------------------
+struct ExpertSlice { size_t off; size_t stride; };   // file offset of expert 0, bytes per expert
+
+struct Experts {
+    bool active = false;
+    bool prefetch = true;
+    int n_layer = 0, n_expert = 0, n_used = 0;
+    struct Frag { size_t off, len; char *addr; };
+    std::vector<Frag> frags;               // where the model file is mapped: file offset -> address
+    char *at(size_t off, size_t len) const {
+        for (auto &f : frags) if (off >= f.off && off + len <= f.off + f.len) return f.addr + (off - f.off);
+        return nullptr;
+    }
+    size_t page = 4096;
+    std::vector<std::vector<ExpertSlice>> slices;   // [layer] -> gate/up/down(/gate_up)
+    std::vector<uint16_t> co1, co2;        // co-activation counts L->L+1, L->L+2: [L][i][j]
+    std::vector<std::vector<int>> last;    // previous decode token's experts per layer
+    std::vector<std::vector<int>> predicted;  // predicted set per layer for the current token
+    std::vector<std::vector<int>> cur;        // this step's experts per layer
+    // stats
+    uint64_t tokens = 0, used = 0, resident = 0, pred_made = 0, pred_right = 0, advised_bytes = 0;
+
+    void reset_stats() { tokens = used = resident = pred_made = pred_right = advised_bytes = 0; }
+
+    uint16_t &c1(int L, int i, int j) { return co1[((size_t) L * n_expert + i) * n_expert + j]; }
+    uint16_t &c2(int L, int i, int j) { return co2[((size_t) L * n_expert + i) * n_expert + j]; }
+
+    void advise(int L, int e, int advice) {
+        for (auto &sl : slices[L]) {
+            size_t beg = sl.off + (size_t) e * sl.stride, end = beg + sl.stride;
+            beg &= ~(page - 1);
+            end = (end + page - 1) & ~(page - 1);
+            char *a = at(beg, end - beg);
+            if (!a) continue;
+            madvise(a, end - beg, advice);
+            if (advice == MADV_WILLNEED) advised_bytes += end - beg;
+        }
+    }
+
+    // fraction of this expert's pages already in RAM (0..1)
+    double resident_frac(int L, int e) {
+        size_t pages = 0, in = 0;
+        std::vector<unsigned char> vec;
+        for (auto &sl : slices[L]) {
+            size_t beg = (sl.off + (size_t) e * sl.stride) & ~(page - 1);
+            size_t end = (sl.off + (size_t) (e + 1) * sl.stride + page - 1) & ~(page - 1);
+            size_t n = (end - beg) / page;
+            vec.resize(n);
+            char *a = at(beg, end - beg);
+            if (!a || mincore(a, end - beg, vec.data()) != 0) return 1.0;
+            for (auto v : vec) in += v & 1;
+            pages += n;
+        }
+        return pages ? (double) in / pages : 1.0;
+    }
+
+    void prefetch_ranked(int L, const std::vector<double> &score, int k) {
+        std::vector<int> idx(n_expert);
+        for (int i = 0; i < n_expert; i++) idx[i] = i;
+        std::partial_sort(idx.begin(), idx.begin() + std::min(k, n_expert), idx.end(),
+                          [&](int a, int b) { return score[a] > score[b]; });
+        auto &pr = predicted[L];
+        for (int i = 0; i < std::min(k, n_expert); i++) {
+            if (score[idx[i]] <= 0) break;
+            if (std::find(pr.begin(), pr.end(), idx[i]) != pr.end()) continue;
+            pr.push_back(idx[i]);
+            advise(L, idx[i], MADV_WILLNEED);
+        }
+    }
+
+    // called with the router's choice for layer L (decode: one token)
+    void on_route(int L, const int32_t *ids, int n_tok) {
+        if (L < 0 || L >= n_layer) return;
+        std::vector<int> sel;
+        for (int t = 0; t < n_tok; t++)
+            for (int k = 0; k < n_used; k++) {
+                int e = ids[t * n_used + k];
+                if (e >= 0 && e < n_expert && std::find(sel.begin(), sel.end(), e) == sel.end()) sel.push_back(e);
+            }
+        const bool decode = n_tok == 1;
+        if (decode) {
+            if (L == 0) { tokens++; for (auto &p : predicted) p.clear(); }
+            // how many of the chosen experts were already in RAM, and how many we predicted
+            for (int e : sel) {
+                used++;
+                resident += resident_frac(L, e) > 0.95 ? 1 : 0;
+                if (std::find(predicted[L].begin(), predicted[L].end(), e) != predicted[L].end()) pred_right++;
+            }
+        }
+        // demand: start every chosen expert's read now, in parallel
+        if (prefetch) for (int e : sel) advise(L, e, MADV_WILLNEED);
+        // learn co-activations (saturating)
+        cur[L] = sel;
+        if (L >= 1) for (int i : cur[L - 1]) for (int j : sel) if (c1(L - 1, i, j) < 65000) c1(L - 1, i, j)++;
+        if (L >= 2) for (int i : cur[L - 2]) for (int j : sel) if (c2(L - 2, i, j) < 65000) c2(L - 2, i, j)++;
+        if (!decode || !prefetch) { if (decode) last[L] = sel; return; }
+        // predict the next two layers: co-activation + what the last token used there
+        for (int d = 1; d <= 2 && L + d < n_layer; d++) {
+            std::vector<double> score(n_expert, 0.0);
+            for (int i : sel) {
+                double tot = 0;
+                for (int j = 0; j < n_expert; j++) tot += d == 1 ? c1(L, i, j) : c2(L, i, j);
+                if (tot <= 0) continue;
+                for (int j = 0; j < n_expert; j++) score[j] += (d == 1 ? c1(L, i, j) : c2(L, i, j)) / tot;
+            }
+            for (int j : last[L + d]) score[j] += 0.5 * sel.size() / n_used;   // temporal reuse
+            int k = d == 1 ? n_used + n_used / 2 : n_used;
+            size_t before = predicted[L + d].size();
+            prefetch_ranked(L + d, score, k);
+            pred_made += predicted[L + d].size() - before;
+        }
+        last[L] = sel;
+    }
+};
+
+Experts g_experts;
+
+bool experts_cb(struct ggml_tensor *t, bool ask, void *) {
+    static const char pfx[] = "ffn_moe_topk-";
+    if (strncmp(t->name, pfx, sizeof(pfx) - 1) != 0) return ask ? false : true;
+    if (ask) return true;
+    if (t->type != GGML_TYPE_I32 || !t->data) return true;
+    int L = atoi(t->name + sizeof(pfx) - 1);
+    int n_tok = (int) t->ne[1];
+    g_experts.on_route(L, (const int32_t *) t->data, n_tok);
+    return true;
+}
+
+// Find the model's expert tensors in the file and the file's mapping in memory.
+void experts_setup(const std::string &path) {
+    Experts &x = g_experts;
+    x = Experts();
+    ggml_context *meta = nullptr;
+    gguf_init_params ip = {true, &meta};
+    gguf_context *gg = gguf_init_from_file(path.c_str(), ip);
+    if (!gg) return;
+    const size_t data_off = gguf_get_data_offset(gg);
+    std::unordered_map<int, std::vector<ExpertSlice>> by_layer;
+    int n_expert = 0, n_layer = 0;
+    for (int64_t i = 0; i < gguf_get_n_tensors(gg); i++) {
+        std::string name = gguf_get_tensor_name(gg, i);
+        if (name.rfind("blk.", 0) != 0 || name.find("_exps.weight") == std::string::npos) continue;
+        int L = atoi(name.c_str() + 4);
+        ggml_tensor *tt = ggml_get_tensor(meta, name.c_str());
+        if (!tt || tt->ne[2] < 2) continue;
+        n_expert = (int) tt->ne[2];
+        n_layer = std::max(n_layer, L + 1);
+        by_layer[L].push_back({data_off + gguf_get_tensor_offset(gg, i), (size_t) tt->nb[2]});
+    }
+    // experts used per token
+    int n_used = 0;
+    static const std::string suffix = "expert_used_count";
+    for (int64_t k = 0; k < gguf_get_n_kv(gg); k++) {
+        std::string key = gguf_get_key(gg, k);
+        if (key.size() >= suffix.size() && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+            gguf_get_kv_type(gg, k) == GGUF_TYPE_UINT32)
+            n_used = (int) gguf_get_val_u32(gg, k);
+    }
+    gguf_free(gg);
+    if (meta) ggml_free(meta);
+    if (n_expert < 2 || n_layer == 0 || n_used == 0) {
+        if (n_expert >= 2) LOGW("experts: found %d experts but no expert_used_count", n_expert);
+        return;
+    }
+
+    // mapping of the model file (llama.cpp maps the whole file once)
+    char real[4096];
+    std::string rp = realpath(path.c_str(), real) ? std::string(real) : path;
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    std::vector<Experts::Frag> frags;
+    while (std::getline(maps, line)) {
+        if (line.size() < rp.size() || line.compare(line.size() - rp.size(), rp.size(), rp) != 0) continue;
+        unsigned long lo, hi, off;
+        if (sscanf(line.c_str(), "%lx-%lx %*s %lx", &lo, &hi, &off) == 3)
+            frags.push_back({(size_t) off, (size_t) (hi - lo), (char *) lo});
+    }
+    if (frags.empty()) {
+        LOGW("experts: model mapping not found (mmap off?) for %s", rp.c_str());
+        std::ifstream m2("/proc/self/maps");
+        while (std::getline(m2, line)) if (line.find(".gguf") != std::string::npos) LOGW("maps: %s", line.c_str());
+        return;
+    }
+
+    x.n_layer = n_layer; x.n_expert = n_expert; x.n_used = n_used; x.frags = frags;
+    x.page = (size_t) sysconf(_SC_PAGESIZE);
+    x.slices.assign(n_layer, {});
+    for (auto &kv : by_layer) x.slices[kv.first] = kv.second;
+    x.co1.assign((size_t) n_layer * n_expert * n_expert, 0);
+    x.co2.assign((size_t) n_layer * n_expert * n_expert, 0);
+    x.last.assign(n_layer, {});
+    x.predicted.assign(n_layer, {});
+    x.cur.assign(n_layer, {});
+    // no readahead beyond the expert a fault needs
+    for (int L = 0; L < n_layer; L++)
+        for (auto &sl : x.slices[L]) {
+            size_t beg = sl.off & ~(x.page - 1);
+            size_t end = (sl.off + sl.stride * n_expert + x.page - 1) & ~(x.page - 1);
+            if (char *a = x.at(beg, end - beg)) madvise(a, end - beg, MADV_RANDOM);
+        }
+    x.active = true;
+    LOGI("experts: %d layers x %d experts, %d used per token", n_layer, n_expert, n_used);
+}
+
 }  // namespace
 
 extern "C" {
@@ -266,6 +490,8 @@ JNIEXPORT jboolean JNICALL JNI_FN(loadModel)(JNIEnv *env, jclass, jstring jpath,
         return JNI_FALSE;
     }
     g.tmpls = common_chat_templates_init(g.model, "");
+    if (use_mmap) experts_setup(path);
+    else g_experts = Experts();
     return JNI_TRUE;
 }
 
@@ -304,6 +530,7 @@ JNIEXPORT jboolean JNICALL JNI_FN(createContext)(JNIEnv *env, jclass, jint n_ctx
     cp.n_threads = n_threads;
     cp.n_threads_batch = n_threads;
     cp.no_perf = false;
+    if (g_experts.active) { cp.cb_eval = experts_cb; cp.cb_eval_user_data = nullptr; }
     g.ctx = llama_init_from_model(g.model, cp);
     if (!g.ctx) { g.last_error = "Not enough memory for this context size"; return JNI_FALSE; }
     g.n_ctx = (int) llama_n_ctx(g.ctx);
@@ -318,6 +545,32 @@ JNIEXPORT jboolean JNICALL JNI_FN(setThreads)(JNIEnv *env, jclass, jint n_thread
 }
 
 JNIEXPORT void JNICALL JNI_FN(cancel)(JNIEnv *, jclass) { g_cancel.store(true); }
+
+JNIEXPORT void JNICALL JNI_FN(setExpertPrefetch)(JNIEnv *, jclass, jboolean on) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    g_experts.prefetch = on;
+}
+
+// {"moe":bool,"layers":..,"experts":..,"used_per_token":..,"tokens":..,"ram_hit":0..1,
+//  "predicted":..,"prediction_hit":0..1,"advised_mb":..}
+JNIEXPORT jstring JNICALL JNI_FN(expertStats)(JNIEnv *env, jclass, jboolean reset) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    auto &x = g_experts;
+    std::ostringstream o;
+    o << "{\"moe\":" << (x.active ? "true" : "false");
+    if (x.active) {
+        o << ",\"layers\":" << x.n_layer << ",\"experts\":" << x.n_expert << ",\"used_per_token\":" << x.n_used
+          << ",\"prefetch\":" << (x.prefetch ? "true" : "false")
+          << ",\"tokens\":" << x.tokens << ",\"lookups\":" << x.used
+          << ",\"ram_hit\":" << (x.used ? (double) x.resident / x.used : 0)
+          << ",\"predicted\":" << x.pred_made
+          << ",\"prediction_hit\":" << (x.used ? (double) x.pred_right / x.used : 0)
+          << ",\"advised_mb\":" << x.advised_bytes / 1e6;
+    }
+    o << "}";
+    if (reset) x.reset_stats();
+    return to_jstring(env, o.str());
+}
 
 JNIEXPORT jstring JNICALL JNI_FN(lastError)(JNIEnv *env, jclass) { return to_jstring(env, g.last_error); }
 

@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-data class UiMsg(val role: String, val text: String, val stats: ChatStats? = null)
+data class UiMsg(val role: String, val text: String, val stats: ChatStats? = null, val note: String? = null)
 
 data class TaskState(val running: Boolean = false, val label: String = "", val progress: Float = 0f,
                      val lines: List<String> = emptyList())
@@ -218,6 +218,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * For MoE models: the same 4 questions with expert prediction/prefetch on, then off,
+     * to measure what streaming smarter actually gains on this phone's storage.
+     */
+    fun runStreamingTest(m: LocalModel) {
+        taskJob?.cancel()
+        taskJob = viewModelScope.launch {
+            val lines = ArrayList<String>()
+            try {
+                val out = ArrayList<BenchSummary>()
+                for (on in listOf(true, false)) {
+                    val label = if (on) "prefetch ON" else "prefetch OFF"
+                    bench.value = TaskState(true, "Streaming test: $label", if (on) 0f else 0.5f, lines.toList())
+                    val s = benchmark.run(m, configFor(m), maxTokens = 128, limit = 4, prefetch = on,
+                        tag = if (on) "stream-on" else "stream-off") { done, total, _ ->
+                        bench.value = TaskState(true, "Streaming test: $label, question $done of $total",
+                            (if (on) 0f else 0.5f) + 0.5f * done / total, lines.toList())
+                    }
+                    out += s
+                    lines += "$label: ${s.decodeMedian?.let { "%.2f".format(it) } ?: "-"} tokens/s · experts in RAM " +
+                        "${s.expertRamHit?.let { (it * 100).toInt() } ?: "-"}% · predicted ${s.expertPredictionHit?.let { (it * 100).toInt() } ?: "-"}%"
+                }
+                Engine.setExpertPrefetch(true)
+                val a = out[0].decodeMedian ?: 0.0
+                val b = out[1].decodeMedian ?: 0.0
+                val verdict = if (b > 0) "Prefetch speed-up: ×${"%.2f".format(a / b)}" else "Done"
+                bench.value = TaskState(false, verdict, 1f, lines)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                Engine.cancel(); bench.value = TaskState(false, "Streaming test stopped", 0f, lines); throw e
+            } catch (e: Exception) {
+                bench.value = TaskState(false, "Streaming test failed: ${e.message}", 0f, lines)
+            }
+            refreshLocal()
+        }
+    }
+
     fun stopTask() { Engine.cancel(); taskJob?.cancel() }
 
     fun send(text: String) {
@@ -227,6 +263,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         generating.value = true
         genJob = viewModelScope.launch {
             val chat = listOf(ChatMsg("system", systemPrompt)) + history.map { ChatMsg(it.role, it.text) }
+            Engine.expertStats(reset = true)
             val sb = StringBuilder()
             var lastPush = 0L
             val st = Engine.chat(chat, GenOptions(maxTokens = maxTokens, thinking = thinking)) { piece ->
@@ -240,7 +277,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 genJob?.isActive != false
             }
             val final = if (thinking) sb.toString() else stripThinking(sb.toString())
-            messages.value = history + UiMsg("assistant", final.ifEmpty { st.error ?: "(no answer)" }, st)
+            val ex = Engine.expertStats(reset = true)
+            val note = if (ex.optBoolean("moe")) "experts already in RAM ${(ex.optDouble("ram_hit") * 100).toInt()}% · " +
+                "predicted ${(ex.optDouble("prediction_hit") * 100).toInt()}%" else null
+            messages.value = history + UiMsg("assistant", final.ifEmpty { st.error ?: "(no answer)" }, st, note)
             generating.value = false
         }
     }
