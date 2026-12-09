@@ -5,7 +5,7 @@ plugins {
 }
 
 // Website that hosts the APK and the model catalog (GitHub Pages).
-val siteUrl = (project.findProperty("adwen.siteUrl") as String?) ?: "https://adwen-ai.github.io/adwen"
+val siteUrl = (project.findProperty("adwen.siteUrl") as String?) ?: "https://eaahene.github.io/adwen"
 
 android {
     namespace = "app.adwen"
