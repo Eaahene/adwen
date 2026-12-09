@@ -85,7 +85,7 @@ android {
         buildConfig = true
     }
     packaging {
-        jniLibs { useLegacyPackaging = false }
+        jniLibs { useLegacyPackaging = true }  // ggml loads its CPU backends from the lib folder
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
 }

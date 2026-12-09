@@ -19,6 +19,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,15 +57,16 @@ fun ServerScreen(vm: AppViewModel, modifier: Modifier) {
     }
 
     Column(modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
-        SectionTitle("Local API server")
+        ScreenHeader("Server", "Share the loaded model with other apps")
         Text("Lets other apps use the loaded model through an OpenAI-compatible API (the same one llama-server and " +
             "Magnitude offer). Works with any OpenAI client: set the base URL below and any API key.",
-            style = MaterialTheme.typography.bodySmall)
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
         InfoCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(if (st.running) "Running" else "Stopped", fontWeight = FontWeight.SemiBold,
-                        color = if (st.running) OkGreen else MaterialTheme.colorScheme.onSurface)
+                    Badge(if (st.running) "●  Running" else "Stopped", if (st.running) OkGreen else MaterialTheme.colorScheme.outline)
+                    Spacer(Modifier.height(6.dp))
                     Text("Model: ${loaded?.name ?: "none loaded"}", style = MaterialTheme.typography.bodySmall)
                 }
                 if (st.running) OutlinedButton(onClick = { ServerService.stop(ctx) }) { Text("Stop") }
@@ -100,7 +104,10 @@ fun ServerScreen(vm: AppViewModel, modifier: Modifier) {
         val curl = "curl $base/chat/completions \\\n  -H 'Content-Type: application/json' \\\n" +
             (if (key.isNotBlank()) "  -H 'Authorization: Bearer $key' \\\n" else "") +
             "  -d '{\"messages\":[{\"role\":\"user\",\"content\":\"What is osmosis?\"}]}'"
-        Text(curl, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+        Surface(color = Brand.Night, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+            Text(curl, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                color = Brand.GreenLight, modifier = Modifier.padding(14.dp))
+        }
         TextButton(onClick = { copy(curl) }) { Text("Copy command") }
         if (st.log.isNotEmpty()) {
             SectionTitle("Log")

@@ -22,7 +22,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,20 +64,38 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
         item {
-            SectionTitle("Model")
-            if (model == null) { Text("Download a model first."); return@item }
-            OutlinedButton(onClick = { menu = true }, enabled = !running) { Text(model.name) }
-            DropdownMenu(menu, { menu = false }) {
-                local.forEach { m -> DropdownMenuItem(text = { Text(m.name) }, onClick = { picked = m; menu = false }) }
+            ScreenHeader("Tune & test", "Find the fastest settings and measure this phone")
+            if (model == null) {
+                EmptyState(Icons.Filled.Speed, "No models yet", "Download a model in the Models tab, then come back to tune and benchmark it.")
+                return@item
+            }
+            InfoCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ModelAvatar(model.name)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("Testing", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(model.name, style = MaterialTheme.typography.titleMedium)
+                    }
+                    if (local.size > 1) TextButton(onClick = { menu = true }, enabled = !running) { Text("Change") }
+                }
+                DropdownMenu(menu, { menu = false }) {
+                    local.forEach { m -> DropdownMenuItem(text = { Text(m.name) }, onClick = { picked = m; menu = false }) }
+                }
             }
             val t = vm.tuned(model)
             InfoCard {
-                Text("Auto-tune", fontWeight = FontWeight.SemiBold)
+                Text("Auto-tune", style = MaterialTheme.typography.titleMedium)
                 Text("Tries different thread counts (all cores vs. fast cores), batch sizes and a battery-saving mode, " +
                     "then keeps the fastest setup that fits in free RAM. Done automatically the first time you load a model.",
-                    style = MaterialTheme.typography.bodySmall)
-                if (t != null) Text("Current: ${"%.1f".format(t.tgTps)} tokens/s writing, ${"%.0f".format(t.ppTps)} tokens/s reading\n${t.config.describe()}",
-                    modifier = Modifier.padding(top = 6.dp))
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (t != null) {
+                    Row(Modifier.padding(top = 12.dp)) {
+                        StatTile("writing (tokens/s)", "%.1f".format(t.tgTps), Modifier.weight(1f))
+                        StatTile("reading (tokens/s)", "%.0f".format(t.ppTps), Modifier.weight(1f))
+                    }
+                    Text(t.config.describe(), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Button(enabled = !running, onClick = { vm.startTune(model, quick = true) }) { Text("Quick tune (~1 min)") }
                     OutlinedButton(enabled = !running, onClick = { vm.startTune(model, quick = false) }) { Text("Full tune") }
@@ -87,7 +108,7 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
                 if (tune.running) TextButton(onClick = { vm.stopTask() }) { Text("Stop") }
             }
             InfoCard {
-                Text("NaCCA benchmark", fontWeight = FontWeight.SemiBold)
+                Text("NaCCA benchmark", style = MaterialTheme.typography.titleMedium)
                 Text("Asks 16 Senior High School questions (Integrated Science, Core Maths, English, Social Studies) and " +
                     "records reading/writing speed, wait for the first word, RAM, battery and heat. Plug in the charger " +
                     "for a fair battery reading, or leave it unplugged to measure drain.",
@@ -98,7 +119,7 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
                 }
             }
             if (model.isMoe) InfoCard {
-                Text("Expert streaming test", fontWeight = FontWeight.SemiBold)
+                Text("Expert streaming test", style = MaterialTheme.typography.titleMedium)
                 Text("This is a mixture-of-experts model: only some experts are used per word, and the ones not in RAM " +
                     "are read from storage. Adwen predicts which experts come next and reads them early. This test " +
                     "answers 4 questions with prediction on and then off, and shows what it gains on this phone.",

@@ -70,6 +70,7 @@ struct Engine {
 
 Engine g;
 std::atomic<bool> g_cancel{false};
+std::string g_last_log_error;   // last error line from llama.cpp, shown to the user on failures
 
 double now_ms() { return ggml_time_us() / 1000.0; }
 
@@ -456,6 +457,11 @@ JNIEXPORT void JNICALL JNI_FN(init)(JNIEnv *env, jclass, jstring jlibdir) {
     std::string dir = jstr(env, jlibdir);
     llama_log_set([](ggml_log_level level, const char *text, void *) {
         if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) LOGW("%s", text);
+        if (level == GGML_LOG_LEVEL_ERROR && text) {
+            g_last_log_error = text;
+            while (!g_last_log_error.empty() && (g_last_log_error.back() == '\n' || g_last_log_error.back() == ' '))
+                g_last_log_error.pop_back();
+        }
     }, nullptr);
     if (!dir.empty()) ggml_backend_load_all_from_path(dir.c_str());
     else ggml_backend_load_all();
@@ -466,7 +472,7 @@ JNIEXPORT void JNICALL JNI_FN(init)(JNIEnv *env, jclass, jstring jlibdir) {
         g.tp_free = (tp_free_fn *) ggml_backend_reg_get_proc_address(cpu, "ggml_threadpool_free");
     }
     done = true;
-    LOGI("backend ready; threadpool api %s", g.tp_new ? "yes" : "no");
+    LOGI("backend ready; %d devices; threadpool api %s", (int) ggml_backend_dev_count(), g.tp_new ? "yes" : "no");
 }
 
 JNIEXPORT jstring JNICALL JNI_FN(systemInfo)(JNIEnv *env, jclass) {
@@ -479,6 +485,11 @@ JNIEXPORT jboolean JNICALL JNI_FN(loadModel)(JNIEnv *env, jclass, jstring jpath,
     g.tmpls.reset();
     if (g.model) { llama_model_free(g.model); g.model = nullptr; }
     std::string path = jstr(env, jpath);
+    if (ggml_backend_dev_count() == 0) {
+        g.last_error = "Engine problem: no CPU backend was found in the app's library folder";
+        return JNI_FALSE;
+    }
+    g_last_log_error.clear();
     auto mp = llama_model_default_params();
     mp.load_mode = use_mmap ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
     // repacking speeds up ARM kernels but copies weights out of the mmap
@@ -487,6 +498,7 @@ JNIEXPORT jboolean JNICALL JNI_FN(loadModel)(JNIEnv *env, jclass, jstring jpath,
     g.model = llama_model_load_from_file(path.c_str(), mp);
     if (!g.model) {
         g.last_error = "Could not load model (file damaged or format not supported)";
+        if (!g_last_log_error.empty()) g.last_error += ": " + g_last_log_error;
         return JNI_FALSE;
     }
     g.tmpls = common_chat_templates_init(g.model, "");
