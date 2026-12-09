@@ -50,7 +50,8 @@ jobs:
           OWNER="${GITHUB_REPOSITORY_OWNER,,}"
           REPO="${GITHUB_REPOSITORY#*/}"
           VERSION="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF" == refs/tags/v* ]] || VERSION="0.1.${GITHUB_RUN_NUMBER}-dev"
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || VERSION="0.1.${GITHUB_RUN_NUMBER}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           ./gradlew --no-daemon assembleRelease \
             -Padwen.siteUrl="https://$OWNER.github.io/$REPO" \
             -Padwen.versionCode="$GITHUB_RUN_NUMBER" \
@@ -67,9 +68,15 @@ jobs:
           name: adwen-apks
           path: out/*.apk
 
+      # Every push to main (and every v* tag) becomes a release, so the website's
+      # "latest" download link always points at the newest APK.
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
           files: out/*.apk
+          make_latest: true
           generate_release_notes: true
