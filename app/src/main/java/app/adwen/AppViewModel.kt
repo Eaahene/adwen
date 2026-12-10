@@ -10,6 +10,11 @@ import app.adwen.bench.BenchSummary
 import app.adwen.bench.Benchmark
 import app.adwen.bench.QuestionResult
 import app.adwen.bench.ResultsDir
+import app.adwen.chats.ChatStore
+import app.adwen.chats.Conversation
+import app.adwen.chats.SavedMsg
+import app.adwen.voice.Listener
+import app.adwen.voice.Speaker
 import app.adwen.device.Device
 import app.adwen.device.DeviceProfile
 import app.adwen.device.Profiler
@@ -69,6 +74,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         set(v) { field = v; settings.edit().putBoolean("thinking", v).apply() }
     var maxTokens = settings.getInt("max_tokens", 512)
         set(v) { field = v; settings.edit().putInt("max_tokens", v).apply() }
+    /** Include a short summary of earlier conversations in the model's instructions. */
+    var memoryOn = settings.getBoolean("memory", true)
+        set(v) { field = v; settings.edit().putBoolean("memory", v).apply() }
+    /** Read answers aloud while they are written. */
+    val speakOn = MutableStateFlow(settings.getBoolean("speak", false))
+    fun setSpeak(on: Boolean) {
+        speakOn.value = on; settings.edit().putBoolean("speak", on).apply()
+        if (!on) speaker.stop()
+    }
+
+    private val chatStore = ChatStore(app)
+    val conversations = MutableStateFlow(chatStore.all())
+    val currentChat = MutableStateFlow<String?>(null)
+    val speaker = Speaker(app)
+    val listener = Listener(app)
+
     var wifiOnly = settings.getBoolean("wifi_only", false)
         set(v) { field = v; settings.edit().putBoolean("wifi_only", v).apply() }
 
@@ -94,6 +115,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 delay(if (downloads.value.isEmpty()) 4000 else 1000)
             }
         }
+        // reopen the most recent conversation
+        conversations.value.firstOrNull()?.let { openChat(it.id) }
         // reload the last model on start
         settings.getString("last_model", null)?.let { path ->
             local.value.firstOrNull { it.path == path }?.let { load(it) }
@@ -169,7 +192,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val err = Engine.load(m.path, m.name, configFor(m))
             tune.value = TaskState()
             if (err != null) message.value = "Could not load ${m.name}: $err"
-            messages.value = emptyList()
         }
     }
 
@@ -261,16 +283,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(text: String) {
         if (text.isBlank() || generating.value) return
+        speaker.stop()
         val history = messages.value + UiMsg("user", text.trim())
         messages.value = history + UiMsg("assistant", "")
         generating.value = true
+        val id = currentChat.value ?: System.currentTimeMillis().toString().also { currentChat.value = it }
         genJob = viewModelScope.launch {
-            val chat = listOf(ChatMsg("system", systemPrompt)) + history.map { ChatMsg(it.role, it.text) }
+            val memory = if (memoryOn) chatStore.memoryNote(excludeId = id) else null
+            val sys = if (memory != null) systemPrompt + "\n\n" + memory else systemPrompt
+            val chat = listOf(ChatMsg("system", sys)) + history.map { ChatMsg(it.role, it.text) }
             Engine.expertStats(reset = true)
             val sb = StringBuilder()
             var lastPush = 0L
+            var spoken = 0
+            val speak = speakOn.value
             val st = Engine.chat(chat, GenOptions(maxTokens = maxTokens, thinking = thinking)) { piece ->
                 sb.append(piece)
+                if (speak) {
+                    val clean = stripThinking(sb.toString())
+                    if (clean.length > spoken && !clean.startsWith("<think>")) { speaker.feed(clean.substring(spoken)); spoken = clean.length }
+                }
                 val now = System.currentTimeMillis()
                 if (now - lastPush > 80) {
                     lastPush = now
@@ -280,15 +312,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 genJob?.isActive != false
             }
             val final = if (thinking) sb.toString() else stripThinking(sb.toString())
+            if (speak) {
+                val clean = stripThinking(sb.toString())
+                if (clean.length > spoken) speaker.feed(clean.substring(spoken))
+                speaker.flush()
+            }
             val ex = Engine.expertStats(reset = true)
             val note = if (ex.optBoolean("moe")) "experts already in RAM ${(ex.optDouble("ram_hit") * 100).toInt()}% · " +
                 "predicted ${(ex.optDouble("prediction_hit") * 100).toInt()}%" else null
             messages.value = history + UiMsg("assistant", final.ifEmpty { st.error ?: "(no answer)" }, st, note)
             generating.value = false
+            saveChat(id)
         }
     }
 
-    fun stopGenerating() { Engine.cancel() }
+    private fun saveChat(id: String) {
+        val msgs = messages.value.filter { it.text.isNotBlank() }
+        val first = msgs.firstOrNull { it.role == "user" } ?: return
+        chatStore.save(Conversation(id, Conversation.titleFor(first.text), System.currentTimeMillis(),
+            Engine.loaded.value?.name ?: "", msgs.map { SavedMsg(it.role, it.text) }))
+        conversations.value = chatStore.all()
+    }
 
-    fun newChat() { stopGenerating(); messages.value = emptyList() }
+    fun openChat(id: String) {
+        if (generating.value) stopGenerating()
+        speaker.stop()
+        val c = chatStore.get(id) ?: return
+        currentChat.value = c.id
+        messages.value = c.messages.map { UiMsg(it.role, it.text) }
+    }
+
+    fun deleteChat(id: String) {
+        chatStore.delete(id)
+        conversations.value = chatStore.all()
+        if (currentChat.value == id) newChat()
+        viewModelScope.launch { Engine.clearCache() }
+    }
+
+    /** Delete every saved conversation and wipe the model's prompt cache. */
+    fun deleteAllChats() {
+        stopGenerating()
+        chatStore.deleteAll()
+        conversations.value = emptyList()
+        newChat()
+        viewModelScope.launch { Engine.clearCache() }
+        message.value = "All conversations and the chat cache were deleted"
+    }
+
+    override fun onCleared() { speaker.shutdown(); listener.stop() }
+
+    fun stopGenerating() { Engine.cancel(); speaker.stop() }
+
+    fun newChat() { stopGenerating(); messages.value = emptyList(); currentChat.value = null }
 }

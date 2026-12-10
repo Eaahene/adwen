@@ -1,6 +1,26 @@
 package app.adwen.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +101,29 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
     val tune by vm.tune.collectAsState()
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    val speakOn by vm.speakOn.collectAsState()
+    val speaking by vm.speaker.speaking.collectAsState()
+    val listening by vm.listener.listening.collectAsState()
+    val micLevel by vm.listener.level.collectAsState()
+    val ctx = LocalContext.current
+    fun startVoice() {
+        vm.speaker.stop()
+        val before = input.trim().let { if (it.isEmpty()) "" else "$it " }
+        vm.listener.start(onPartial = { input = before + it }, onFinal = { text, err ->
+            if (text != null) input = before + text
+            if (err != null) vm.message.value = err
+        })
+    }
+    val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) startVoice() else vm.message.value = "Allow microphone access to speak your question."
+    }
+    fun mic() {
+        if (listening) { vm.listener.stop(); return }
+        if (!vm.listener.available()) { vm.message.value = "This phone has no speech recogniser. Install Google or Speech Services by Google."; return }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoice()
+        else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+    }
     val list = rememberLazyListState()
     LaunchedEffect(msgs.size, msgs.lastOrNull()?.text?.length) {
         if (msgs.isNotEmpty()) list.scrollToItem(msgs.size - 1, Int.MAX_VALUE / 2)
@@ -113,10 +156,16 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
                         maxLines = 1, modifier = Modifier.padding(start = 6.dp))
                 }
             }
-            if (msgs.isNotEmpty() && !generating) {
-                IconButton(onClick = { vm.newChat() }) { Icon(Icons.Filled.EditNote, "New chat") }
+            IconButton(modifier = Modifier.size(40.dp), onClick = { vm.setSpeak(!speakOn) }) {
+                Icon(if (speakOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                    if (speakOn) "Stop reading answers aloud" else "Read answers aloud",
+                    tint = if (speakOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.Tune, "Chat settings") }
+            IconButton(modifier = Modifier.size(40.dp), onClick = { showHistory = true }) { Icon(Icons.Filled.History, "Past conversations") }
+            if (msgs.isNotEmpty() && !generating) {
+                IconButton(modifier = Modifier.size(40.dp), onClick = { vm.newChat() }) { Icon(Icons.Filled.EditNote, "New chat") }
+            }
+            IconButton(modifier = Modifier.size(40.dp), onClick = { showSettings = true }) { Icon(Icons.Filled.Tune, "Chat settings") }
         }
         if (tune.running) LinearProgressIndicator(Modifier.fillMaxWidth())
         else HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -192,6 +241,13 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
                                     }
                                     m.note?.let { Text(it, style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
+                                    if (!waiting && !(generating && i == msgs.lastIndex)) {
+                                        TextButton(onClick = { if (speaking) vm.speaker.stop() else vm.speaker.speakAll(m.text) },
+                                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                                            Icon(if (speaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp, null, modifier = Modifier.size(16.dp))
+                                            Text(if (speaking) "  Stop reading" else "  Read aloud", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -204,7 +260,7 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.Bottom) {
             TextField(
                 input, { input = it }, Modifier.weight(1f),
-                placeholder = { Text(if (loaded == null) "Load a model first" else "Ask anything…") },
+                placeholder = { Text(when { loaded == null -> "Load a model first"; listening -> "Listening…"; else -> "Ask anything…" }) },
                 enabled = loaded != null,
                 maxLines = 5,
                 shape = RoundedCornerShape(26.dp),
@@ -216,7 +272,14 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
                     disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                 ),
             )
-            Spacer(Modifier.size(8.dp))
+            Spacer(Modifier.size(6.dp))
+            Box(Modifier.size(52.dp).clip(CircleShape)
+                .background(if (listening) BadRed.copy(alpha = 0.15f + 0.5f * micLevel) else MaterialTheme.colorScheme.surface)
+                .clickable(enabled = loaded != null && !generating) { mic() }, contentAlignment = Alignment.Center) {
+                Icon(if (listening) Icons.Filled.MicOff else Icons.Filled.Mic, if (listening) "Stop listening" else "Speak your question",
+                    tint = if (listening) BadRed else MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.size(6.dp))
             val canSend = ready && input.isNotBlank()
             val bg = when {
                 generating -> BadRed
@@ -234,10 +297,13 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
         }
     }
 
+    if (showHistory) HistorySheet(vm, onClose = { showHistory = false })
+
     if (showSettings) {
         var prompt by remember { mutableStateOf(vm.systemPrompt) }
         var thinking by remember { mutableStateOf(vm.thinking) }
         var maxTok by remember { mutableFloatStateOf(vm.maxTokens.toFloat()) }
+        var memory by remember { mutableStateOf(vm.memoryOn) }
         AlertDialog(onDismissRequest = { showSettings = false },
             title = { Text("Chat settings") },
             text = {
@@ -251,17 +317,71 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
                         }
                         Switch(thinking, { thinking = it })
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Remember past chats", style = MaterialTheme.typography.titleSmall)
+                            Text("Gives the model a short summary of your earlier questions", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(memory, { memory = it })
+                    }
                     Text("Longest answer: ${maxTok.toInt()} tokens", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall)
                     Slider(maxTok, { maxTok = it }, valueRange = 64f..2048f)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.systemPrompt = prompt; vm.thinking = thinking; vm.maxTokens = maxTok.toInt(); showSettings = false
+                    vm.systemPrompt = prompt; vm.thinking = thinking; vm.memoryOn = memory; vm.maxTokens = maxTok.toInt(); showSettings = false
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HistorySheet(vm: AppViewModel, onClose: () -> Unit) {
+    val convs by vm.conversations.collectAsState()
+    val current by vm.currentChat.collectAsState()
+    var confirmAll by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Conversations", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = { vm.newChat(); onClose() }) { Text("New chat") }
+            }
+            Text("Saved only on this phone. With \"Remember past chats\" on, the model sees a short summary of them.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            if (convs.isEmpty()) Text("No saved conversations yet.", style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(vertical = 16.dp))
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(convs, key = { it.id }) { c ->
+                    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                        .background(if (c.id == current) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .clickable { vm.openChat(c.id); onClose() }
+                        .padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(c.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            Text(DateUtils.getRelativeTimeSpanString(c.updated).toString() + " · ${c.messages.size / 2} questions" +
+                                (if (c.model.isNotBlank()) " · ${c.model}" else ""),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                        IconButton(onClick = { vm.deleteChat(c.id) }) { Icon(Icons.Filled.DeleteOutline, "Delete conversation") }
+                    }
+                }
+            }
+            if (convs.isNotEmpty()) OutlinedButton(onClick = { confirmAll = true }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Icon(Icons.Filled.DeleteSweep, null, tint = BadRed, modifier = Modifier.size(18.dp))
+                Text("  Delete all conversations and chat cache", color = BadRed)
+            }
+        }
+    }
+    if (confirmAll) AlertDialog(onDismissRequest = { confirmAll = false },
+        title = { Text("Delete everything?") },
+        text = { Text("All saved conversations, the remembered summary and the model's chat cache will be erased. This can't be undone.") },
+        confirmButton = { TextButton(onClick = { vm.deleteAllChats(); confirmAll = false; onClose() }) { Text("Delete all", color = BadRed) } },
+        dismissButton = { TextButton(onClick = { confirmAll = false }) { Text("Cancel") } })
 }
 
 /** Very small markdown: **bold**, `code`, "# heading", and "- " / "* " bullets. */

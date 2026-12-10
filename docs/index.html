@@ -48,6 +48,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}
 th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}
 th{color:var(--muted);font-weight:500;font-size:13px}
 td.n{font-variant-numeric:tabular-nums}
+section h3{margin:28px 0 10px;font-size:18px;color:var(--gold)}
 .tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:6px;background:#1d3a2c;color:#7fe0ae;margin-left:6px}
 pre{background:#0f1512;border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font-size:13px;color:#cfe3d6}
 ol.steps{padding-left:20px}ol.steps li{margin:8px 0}
@@ -64,7 +65,7 @@ body.desktop .desk-note{display:block}
 <div class="wrap">
   <nav>
     <a class="logo" href="#"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#0B7A4B"/><path fill="#E0A100" d="M12 4l6 16h-3l-1.3-3.8h-3.4L9 20H6zm-1 9.6h2l-1-3.2z"/></svg>Adwen</a>
-    <div class="links"><a href="#how">How it works</a><a href="#models">Models</a><a href="#api">API</a><a href="#faq">FAQ</a><a class="gh" href="https://github.com/__REPO__">GitHub</a></div>
+    <div class="links"><a href="#how">How it works</a><a href="#models">Models</a><a href="#api">Server guide</a><a href="#faq">FAQ</a><a class="gh" href="https://github.com/__REPO__">GitHub</a></div>
   </nav>
 
   <header class="hero">
@@ -113,6 +114,8 @@ body.desktop .desk-note{display:block}
       <div class="card"><h3>Model catalog</h3><p>Hand-picked small models (Qwen, Gemma, Llama, Granite, OLMoE) with their RAM needs. Or import any GGUF file or Hugging Face link.</p></div>
       <div class="card"><h3>Auto-tune</h3><p>Per-device, per-model tuning, saved so the next load is instant. Re-run it anytime from "Tune &amp; test".</p></div>
       <div class="card"><h3>NaCCA benchmark</h3><p>16 Senior High School questions measuring speed, RAM, battery and heat. Results can be shared and compared.</p></div>
+      <div class="card"><h3>Talk and listen</h3><p>Speak your question with the mic, and have answers read aloud while they are being written, using the phone's own offline voices.</p></div>
+      <div class="card"><h3>Remembers your chats</h3><p>Conversations are saved on the phone and can be reopened. The model can use a short summary of earlier chats. Delete one chat, or everything including the chat cache, at any time.</p></div>
       <div class="card"><h3>Local API server</h3><p>An OpenAI-compatible endpoint on the phone. Share it over Wi-Fi so one tablet can serve a classroom.</p></div>
       <div class="card"><h3>Private by design</h3><p>No account, no tracking, no cloud. Questions never leave the device.</p></div>
     </div>
@@ -138,12 +141,70 @@ body.desktop .desk-note{display:block}
   </section>
 
   <section id="api">
-    <h2>Use it from other apps</h2>
-    <p class="sub">Start the server in the <b>Server</b> tab, then point any OpenAI client at it.</p>
-<pre>curl http://127.0.0.1:8080/v1/chat/completions \
+    <h2>Use the server: step by step</h2>
+    <p class="sub">The <b>Server</b> tab turns your phone into a small offline AI server. Other apps on the phone, or laptops and phones on the same Wi-Fi or hotspot, can then ask the loaded model questions using the same API as OpenAI. No internet is needed.</p>
+
+    <h3>A. Start the server</h3>
+    <ol class="steps">
+      <li>Open <b>Models</b> and tap <b>Load</b> (or <b>Tune &amp; load</b>) on a model. Wait until it shows <b>Loaded</b>.</li>
+      <li>Open the <b>Server</b> tab.</li>
+      <li>Leave the <b>Port</b> as <code>8080</code> unless another app already uses it.</li>
+      <li>Only for other devices: turn on <b>Share on Wi-Fi</b>. Leave it off to use the model only from apps on this phone.</li>
+      <li>If you share on Wi-Fi, type an <b>API key</b> (any password you like, e.g. <code>class-2b</code>) so only people you give it to can use the model.</li>
+      <li>Tap <b>Start</b>. If Android asks to allow notifications, tap <b>Allow</b>: the notification keeps the server running when you leave the app.</li>
+      <li>The card now shows <b>Running</b> and one or more addresses, for example <code>http://192.168.43.1:8080/v1</code>. Tap <b>Copy</b> next to the one you need.</li>
+    </ol>
+
+    <h3>B. Check that it works</h3>
+    <ol class="steps">
+      <li>On a laptop or another phone connected to the <b>same Wi-Fi or to this phone's hotspot</b>, open a browser.</li>
+      <li>Go to the address without <code>/v1</code>, followed by <code>/health</code>, e.g. <code>http://192.168.43.1:8080/health</code>.</li>
+      <li>You should see <code>{"status":"ok", ...}</code>. If you see <code>no_model</code>, load a model first. If the page doesn't open, see the tips below.</li>
+    </ol>
+
+    <h3>C. Connect an app</h3>
+    <p class="sub">Any app or library that works with OpenAI can use Adwen. Set these three things:</p>
+    <table>
+      <tr><th>Setting</th><th>Value</th></tr>
+      <tr><td>Base URL</td><td><code>http://&lt;address from the Server tab&gt;:8080/v1</code></td></tr>
+      <tr><td>API key</td><td>The key you typed, or anything (e.g. <code>none</code>) if you left it empty</td></tr>
+      <tr><td>Model</td><td>Any name. Adwen always uses the model that is loaded.</td></tr>
+    </table>
+    <p class="small">Examples: Open WebUI, Continue, Jan, LibreChat, or your own code.</p>
+
+    <p><b>From a terminal (curl):</b></p>
+<pre>curl http://192.168.43.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer class-2b' \
   -d '{"messages":[{"role":"user","content":"Explain osmosis simply."}],"stream":true}'</pre>
-    <p class="small">Endpoints: <code>GET /v1/models</code>, <code>POST /v1/chat/completions</code> (streaming or not), <code>POST /v1/completions</code>, <code>GET /health</code>.</p>
+
+    <p><b>From Python</b> (<code>pip install openai</code>):</p>
+<pre>from openai import OpenAI
+client = OpenAI(base_url="http://192.168.43.1:8080/v1", api_key="class-2b")
+reply = client.chat.completions.create(
+    model="adwen",
+    messages=[{"role": "user", "content": "What is photosynthesis?"}],
+    max_tokens=300,
+)
+print(reply.choices[0].message.content)</pre>
+
+    <p><b>From an app on the same phone</b> (e.g. Termux): use <code>http://127.0.0.1:8080/v1</code>. This works even with Share on Wi-Fi off.</p>
+
+    <h3>D. Endpoints</h3>
+    <table>
+      <tr><th>Request</th><th>What it does</th></tr>
+      <tr><td><code>GET /health</code></td><td>Is the server up and is a model loaded (no key needed)</td></tr>
+      <tr><td><code>GET /v1/models</code></td><td>Lists the loaded model</td></tr>
+      <tr><td><code>POST /v1/chat/completions</code></td><td>Chat. Supports <code>stream</code>, <code>max_tokens</code>, <code>temperature</code>, <code>top_p</code>, <code>seed</code></td></tr>
+      <tr><td><code>POST /v1/completions</code></td><td>Plain text completion</td></tr>
+    </table>
+
+    <h3>Tips and problems</h3>
+    <details><summary>The other device can't connect</summary><p>Both devices must be on the same Wi-Fi, or the other device must be connected to this phone's hotspot. Check that <b>Share on Wi-Fi</b> was on <i>before</i> you tapped Start (stop and start again after changing it). Some school or public Wi-Fi networks block devices from talking to each other: use the phone's hotspot instead.</p></details>
+    <details><summary>"Missing or wrong API key"</summary><p>Send the header <code>Authorization: Bearer &lt;your key&gt;</code>, or set the key in your app's OpenAI settings. Keys are case-sensitive.</p></details>
+    <details><summary>Answers are slow when several people use it</summary><p>The phone runs one answer at a time; other requests wait their turn. Keep answers short with <code>max_tokens</code>, and use a small model.</p></details>
+    <details><summary>The server stops when the screen is off</summary><p>Allow the notification, and in Android settings set Adwen's battery use to <b>Unrestricted</b> (Settings → Apps → Adwen → Battery). Plug the phone into a charger for long sessions.</p></details>
+    <details><summary>Stopping the server</summary><p>Tap <b>Stop</b> in the Server tab, or stop it from the notification.</p></details>
   </section>
 
   <section id="faq">

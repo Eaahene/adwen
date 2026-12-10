@@ -160,6 +160,9 @@ object Engine {
         }
 
     /** Mixture-of-experts streaming counters since the last reset ({"moe":false} for dense models). */
+    /** Forget the cached prompt (KV cache) so nothing from earlier chats stays in memory. */
+    suspend fun clearCache() = exec("Clearing cache") { if (_loaded.value != null) LlamaNative.clearCache() }
+
     suspend fun expertStats(reset: Boolean): JSONObject = exec("Stats") { JSONObject(LlamaNative.expertStats(reset)) }
 
     /** Turn expert prediction/prefetch on or off (to measure what it gains). */
