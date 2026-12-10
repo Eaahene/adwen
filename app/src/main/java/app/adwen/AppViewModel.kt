@@ -19,6 +19,7 @@ import app.adwen.device.Device
 import app.adwen.device.DeviceProfile
 import app.adwen.device.Profiler
 import app.adwen.engine.ChatMsg
+import app.adwen.engine.CrashGuard
 import app.adwen.engine.ChatStats
 import app.adwen.engine.Engine
 import app.adwen.engine.GenOptions
@@ -46,7 +47,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context get() = getApplication()
     val store = ModelStore(app)
     private val tuneStore = TuneStore(app)
-    private val tuner = AutoTuner(app)
+    val guard = CrashGuard(app)
+    private val tuner = AutoTuner(app, guard)
+    /** What crashed the app last time (shown once, can be shared). */
+    val lastCrash = MutableStateFlow<CrashGuard.Crash?>(null)
     private val benchmark = Benchmark(app)
     val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -117,9 +121,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // reopen the most recent conversation
         conversations.value.firstOrNull()?.let { openChat(it.id) }
-        // reload the last model on start
-        settings.getString("last_model", null)?.let { path ->
-            local.value.firstOrNull { it.path == path }?.let { load(it) }
+        lastCrash.value = guard.checkLastRun()
+        if (lastCrash.value != null) {
+            // Don't reload straight away: the same step could crash again.
+            message.value = "Adwen closed unexpectedly last time. Details are in Tune & test."
+        } else {
+            // reload the last model on start
+            settings.getString("last_model", null)?.let { path ->
+                local.value.firstOrNull { it.path == path }?.let { load(it) }
+            }
         }
     }
 
@@ -212,8 +222,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             tune.value = TaskState(false, "Tuned: ${"%.1f".format(r.tgTps)} tokens/s", 1f, lines.toList())
         } catch (e: kotlinx.coroutines.CancellationException) {
+            guard.end()
             Engine.cancel(); tune.value = TaskState(false, "Tuning stopped", 0f, lines); throw e
         } catch (e: Exception) {
+            guard.end()
             tune.value = TaskState(false, "Tuning failed: ${e.message}", 0f, lines)
             Engine.load(m.path, m.name, tuner.defaultConfig(m))
         }

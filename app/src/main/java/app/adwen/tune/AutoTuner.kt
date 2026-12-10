@@ -5,6 +5,7 @@ import app.adwen.bench.Report
 import app.adwen.bench.ResultsDir
 import app.adwen.device.Device
 import app.adwen.device.Profiler
+import app.adwen.engine.CrashGuard
 import app.adwen.engine.Engine
 import app.adwen.engine.RunConfig
 import app.adwen.models.LocalModel
@@ -46,7 +47,7 @@ class TuneStore(context: Context) {
  * then batch sizes, then thread polling, and keep the fastest setup that fits
  * in free RAM. Takes 1-4 minutes on a phone.
  */
-class AutoTuner(private val context: Context) {
+class AutoTuner(private val context: Context, private val guard: CrashGuard) {
     data class Step(val label: String, val tgTps: Double, val ppTps: Double)
 
     /** Defaults before tuning: a safe guess from the device, no measurement. */
@@ -58,7 +59,7 @@ class AutoTuner(private val context: Context) {
             n <= 2 -> n
             big.size in 4..n -> big.size
             else -> minOf(4, n)
-        }
+        }.coerceAtMost(maxOf(1, guard.unsafeThreads(model) - 1))
         // MoE models stream experts from storage: keep weights memory-mapped
         // (repacking would copy every expert into RAM).
         return RunConfig(nCtx = pickContext(model, free), nBatch = 256, threads = threads,
@@ -86,11 +87,13 @@ class AutoTuner(private val context: Context) {
         // 1. context that fits
         var cfg = defaultConfig(model).copy(nCtx = pickContext(model, free))
         onStep("Loading model (context ${cfg.nCtx})", 0.05f)
+        guard.begin(model, "load", cfg.threads, cfg.nBatch)
         Engine.load(model.path, model.name, cfg)?.let { err ->
             // retry smaller before giving up
             cfg = cfg.copy(nCtx = 512, nBatch = 128)
             Engine.load(model.path, model.name, cfg)?.let { throw IllegalStateException(err) }
         }
+        guard.end()
         val info = Engine.loaded.value?.info
         val ctxTrain = info?.optInt("n_ctx_train", 32768) ?: 32768
         if (cfg.nCtx > ctxTrain) {
@@ -105,6 +108,7 @@ class AutoTuner(private val context: Context) {
         suspend fun measure(label: String, threads: Int, cpus: List<Int>, batch: Int, poll: Int): Step {
             currentCoroutineContext().ensureActive()
             val b = Engine.bench(pp, tg, reps)
+            guard.end()
             val row = mapOf("model" to model.name, "file_mb" to model.sizeMb, "threads" to threads,
                 "cores" to (if (cpus.isEmpty()) "all" else cpus.joinToString(" ")), "n_batch" to batch, "poll" to poll,
                 "mem_avail_before_mb" to free)
@@ -120,11 +124,17 @@ class AutoTuner(private val context: Context) {
         if (big.isNotEmpty() && big.size < nCores) cands += Cand(big.size, big)
         if (fast.isNotEmpty() && fast.size < nCores && fast != big) cands += Cand(fast.size, fast)
         if (quick && nCores >= 8) cands.removeIf { it.cpus.isEmpty() && it.threads == 2 }
+        // Skip thread counts that crashed this phone before (see CrashGuard).
+        val unsafe = guard.unsafeThreads(model)
+        cands.removeIf { it.threads >= unsafe }
+        if (cands.isEmpty()) cands += Cand(maxOf(1, minOf(unsafe - 1, 2)), emptyList())
+        if (unsafe != Int.MAX_VALUE) onStep("Skipping $unsafe+ threads (crashed last time)", 0.1f)
 
         var best: Pair<Cand, Step>? = null
         cands.toList().forEachIndexed { i, c ->
             val where = if (c.cpus.isEmpty()) "any core" else "fast cores ${c.cpus.joinToString(",")}"
             onStep("Trying ${c.threads} threads on $where", 0.1f + 0.5f * i / cands.size)
+            guard.begin(model, "threads", c.threads, cfg.nBatch)
             Engine.setThreads(c.threads, c.cpus, cfg.poll)
             val s = measure("${c.threads} threads, $where", c.threads, c.cpus, cfg.nBatch, cfg.poll)
             if (best == null || s.tgTps > best!!.second.tgTps * 1.03 ||
@@ -136,12 +146,13 @@ class AutoTuner(private val context: Context) {
 
         // 3. batch size (prompt reading speed vs memory)
         if (!quick) {
-            val batches = listOf(128, 256, 512).filter { it != cfg.nBatch && it <= cfg.nCtx }
+            val batches = listOf(128, 256, 512).filter { it != cfg.nBatch && it <= cfg.nCtx && it < guard.unsafeBatch(model) }
             batches.forEachIndexed { i, nb ->
                 onStep("Trying batch size $nb", 0.6f + 0.2f * i / batches.size)
                 val trial = cfg.copy(nBatch = nb)
-                if (Engine.load(model.path, model.name, trial) != null) return@forEachIndexed
-                if (Device.freeRamMb(context) < 120) return@forEachIndexed  // too tight, phone would start killing apps
+                guard.begin(model, "batch", trial.threads, nb)
+                if (Engine.load(model.path, model.name, trial) != null) { guard.end(); return@forEachIndexed }
+                if (Device.freeRamMb(context) < 120) { guard.end(); return@forEachIndexed }
                 val s = measure("batch $nb", trial.threads, trial.cpus, nb, trial.poll)
                 // prefer the smaller batch unless the bigger one reads >8% faster
                 if (s.ppTps > bestStep.ppTps * (if (nb > cfg.nBatch) 1.08 else 0.97)) {
@@ -153,6 +164,7 @@ class AutoTuner(private val context: Context) {
 
         // 4. polling: busy-waiting threads are a bit faster but use more battery
         onStep("Checking battery-saving mode", 0.85f)
+        guard.begin(model, "poll", cfg.threads, cfg.nBatch)
         Engine.setThreads(cfg.threads, cfg.cpus, 0)
         val s0 = measure("no polling", cfg.threads, cfg.cpus, cfg.nBatch, 0)
         if (s0.tgTps >= bestStep.tgTps * 0.95) {

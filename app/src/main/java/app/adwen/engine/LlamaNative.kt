@@ -16,6 +16,8 @@ object LlamaNative {
     @JvmStatic external fun loadModel(path: String, mmap: Boolean, repack: Boolean): Boolean
     @JvmStatic external fun modelInfo(): String
     @JvmStatic external fun createContext(nCtx: Int, nBatch: Int, threads: Int, cpus: String, poll: Int): Boolean
+    @JvmStatic external fun setCrashFile(path: String)
+    @JvmStatic external fun setPhase(phase: String)
     @JvmStatic external fun setThreads(threads: Int, cpus: String, poll: Int): Boolean
     @JvmStatic external fun cancel()
     @JvmStatic external fun lastError(): String

@@ -44,6 +44,7 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
     val bench by vm.bench.collectAsState()
     val last by vm.lastBench.collectAsState()
     val results by vm.results.collectAsState()
+    val crash by vm.lastCrash.collectAsState()
     val ctx = LocalContext.current
     var picked by remember { mutableStateOf<LocalModel?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -65,6 +66,37 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
         item {
             ScreenHeader("Tune & test", "Find the fastest settings and measure this phone")
+            crash?.let { c ->
+                InfoCard {
+                    Badge("Adwen closed unexpectedly", BadRed)
+                    val what = when (c.step) {
+                        "threads" -> "while testing ${c.threads} threads on ${c.model}. Tuning will now skip ${c.threads} or more threads for this model. Tap Tune & load again."
+                        "batch" -> "while testing batch size ${c.batch} on ${c.model}. That size will be skipped. Tap Tune & load again."
+                        "load" -> "while loading ${c.model}. The phone may not have enough free memory: close other apps and try again."
+                        null, "" -> "while the engine was running."
+                        else -> "while tuning ${c.model}."
+                    }
+                    Text("It happened $what", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                    c.details?.let { d ->
+                        Text("Please share the details below with the developer so the cause can be fixed.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp))
+                        Text(d.lines().take(14).joinToString("\n"), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        c.details?.let { d ->
+                            Button(onClick = {
+                                val text = "Adwen crash report\nDevice: ${app.adwen.device.Device.socName()} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n" +
+                                    "Model: ${c.model} · step: ${c.step} · threads: ${c.threads}\n\n$d"
+                                ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, text), "Share crash details"))
+                            }) { Text("Share details") }
+                        }
+                        TextButton(onClick = { vm.lastCrash.value = null }) { Text("Dismiss") }
+                    }
+                }
+            }
             if (model == null) {
                 EmptyState(Icons.Filled.Speed, "No models yet", "Download a model in the Models tab, then come back to tune and benchmark it.")
                 return@item

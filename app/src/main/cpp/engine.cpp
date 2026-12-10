@@ -17,6 +17,7 @@
 #include <thread>
 #include <random>
 #include <cstdlib>
+#include <cstdarg>
 
 #include "chat.h"
 #include "common.h"
@@ -26,6 +27,9 @@
 #include "sampling.h"
 #include "gguf.h"
 #include <sys/mman.h>
+#include <csignal>
+#include <dlfcn.h>
+#include <unwind.h>
 #include <fstream>
 #include <unordered_map>
 
@@ -63,6 +67,7 @@ struct Engine {
     int n_ctx = 0;
     int n_batch = 0;
     int n_threads = 0;
+    std::string cpus;
     std::string last_error;
     tp_new_fn *tp_new = nullptr;
     tp_free_fn *tp_free = nullptr;
@@ -139,6 +144,83 @@ std::string json_escape(const std::string &s) {
     return o;
 }
 
+
+// ---------------------------------------------------------------------------
+// Crash reporter: if the native engine dies (segfault, abort, illegal
+// instruction), write what happened to a file so the app can show it on the
+// next start and the tuner can avoid the setting that caused it.
+static char g_crash_path[512] = {0};
+static char g_phase[256] = {0};
+static struct sigaction g_old_act[32];
+static volatile sig_atomic_t g_aborted = 0;
+
+static void crash_write(int fd, const char *s) { if (s) { ssize_t r = write(fd, s, strlen(s)); (void) r; } }
+static void crash_hex(int fd, uintptr_t v) {
+    char b[20]; int i = 19; b[i] = 0;
+    do { int d = v & 15; b[--i] = (char) (d < 10 ? '0' + d : 'a' + d - 10); v >>= 4; } while (v && i > 2);
+    b[--i] = 'x'; b[--i] = '0'; crash_write(fd, b + i);
+}
+struct BtState { uintptr_t *pcs; int n, max; };
+static _Unwind_Reason_Code bt_cb(struct _Unwind_Context *ctx, void *arg) {
+    auto *st = (BtState *) arg;
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    if (pc && st->n < st->max) st->pcs[st->n++] = pc;
+    return st->n < st->max ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+static void crash_report(const char *what, uintptr_t addr, bool have_addr) {
+    if (!g_crash_path[0]) return;
+    int fd = open(g_crash_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return;
+    crash_write(fd, "error: "); crash_write(fd, what);
+    if (have_addr) { crash_write(fd, " at "); crash_hex(fd, addr); }
+    crash_write(fd, "\nwhile: "); crash_write(fd, g_phase[0] ? g_phase : "unknown");
+    crash_write(fd, "\nbacktrace:\n");
+    uintptr_t pcs[32]; BtState st{pcs, 0, 32};
+    _Unwind_Backtrace(bt_cb, &st);
+    for (int i = 0; i < st.n; i++) {
+        Dl_info info{};
+        crash_write(fd, "  ");
+        if (dladdr((void *) pcs[i], &info) && info.dli_fname) {
+            const char *base = strrchr(info.dli_fname, '/');
+            crash_write(fd, base ? base + 1 : info.dli_fname);
+            crash_write(fd, " +"); crash_hex(fd, pcs[i] - (uintptr_t) info.dli_fbase);
+            if (info.dli_sname) { crash_write(fd, " "); crash_write(fd, info.dli_sname); }
+        } else crash_hex(fd, pcs[i]);
+        crash_write(fd, "\n");
+    }
+    close(fd);
+}
+static void crash_signal(int sig, siginfo_t *si, void *) {
+    const char *name = sig == SIGSEGV ? "SIGSEGV (bad memory access)" : sig == SIGBUS ? "SIGBUS (bad memory access)"
+                     : sig == SIGILL ? "SIGILL (CPU instruction not supported)" : sig == SIGFPE ? "SIGFPE"
+                     : sig == SIGABRT ? "SIGABRT (engine aborted)" : "signal";
+    // An abort from ggml already wrote a better message; keep it.
+    if (!(sig == SIGABRT && g_aborted))
+        crash_report(name, si ? (uintptr_t) si->si_addr : 0, si && sig != SIGABRT);
+    sigaction(sig, &g_old_act[sig], nullptr);   // hand over to Android's own handler
+    raise(sig);
+}
+static void ggml_abort_cb(const char *msg) {
+    std::string m = std::string("GGML abort: ") + (msg ? msg : "");
+    crash_report(m.c_str(), 0, false);
+    g_aborted = 1;
+}
+static void set_phase(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void set_phase(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt); vsnprintf(g_phase, sizeof g_phase, fmt, ap); va_end(ap);
+}
+static void install_crash_handlers() {
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    struct sigaction sa{};
+    sa.sa_sigaction = crash_signal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(sig, &sa, &g_old_act[sig]);
+    ggml_set_abort_callback(ggml_abort_cb);
+}
+
 void free_threadpool() {
     if (g.tp) {
         if (g.ctx) llama_detach_threadpool(g.ctx);
@@ -160,6 +242,8 @@ bool set_threads_locked(int n_threads, const std::string &cpus, int poll) {
     if (n_threads < 1) n_threads = 1;
     free_threadpool();
     g.n_threads = n_threads;
+    g.cpus = cpus;
+    set_phase("starting %d threads, cores %s", n_threads, cpus.empty() ? "any" : cpus.c_str());
     if (g.tp_new) {
         ggml_threadpool_params p = ggml_threadpool_params_default(n_threads);
         p.poll = (uint32_t) std::max(0, std::min(100, poll));
@@ -455,6 +539,7 @@ JNIEXPORT void JNICALL JNI_FN(init)(JNIEnv *env, jclass, jstring jlibdir) {
     static bool done = false;
     if (done) return;
     std::string dir = jstr(env, jlibdir);
+    install_crash_handlers();
     llama_log_set([](ggml_log_level level, const char *text, void *) {
         if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) LOGW("%s", text);
         if (level == GGML_LOG_LEVEL_ERROR && text) {
@@ -481,6 +566,7 @@ JNIEXPORT jstring JNICALL JNI_FN(systemInfo)(JNIEnv *env, jclass) {
 
 JNIEXPORT jboolean JNICALL JNI_FN(loadModel)(JNIEnv *env, jclass, jstring jpath, jboolean use_mmap, jboolean repack) {
     std::lock_guard<std::mutex> lk(g.mu);
+    set_phase("loading model (mmap=%d, repack=%d)", (int) use_mmap, (int) repack);
     free_context();
     g.tmpls.reset();
     if (g.model) { llama_model_free(g.model); g.model = nullptr; }
@@ -532,6 +618,7 @@ JNIEXPORT jstring JNICALL JNI_FN(modelInfo)(JNIEnv *env, jclass) {
 JNIEXPORT jboolean JNICALL JNI_FN(createContext)(JNIEnv *env, jclass, jint n_ctx, jint n_batch,
                                                  jint n_threads, jstring jcpus, jint poll) {
     std::lock_guard<std::mutex> lk(g.mu);
+    set_phase("creating context (n_ctx=%d, n_batch=%d, threads=%d)", (int) n_ctx, (int) n_batch, (int) n_threads);
     if (!g.model) { g.last_error = "No model loaded"; return JNI_FALSE; }
     free_context();
     auto cp = llama_context_default_params();
@@ -549,6 +636,16 @@ JNIEXPORT jboolean JNICALL JNI_FN(createContext)(JNIEnv *env, jclass, jint n_ctx
     g.n_batch = n_batch;
     set_threads_locked(n_threads, jstr(env, jcpus), poll);
     return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL JNI_FN(setCrashFile)(JNIEnv *env, jclass, jstring jpath) {
+    std::string p = jstr(env, jpath);
+    snprintf(g_crash_path, sizeof g_crash_path, "%s", p.c_str());
+}
+
+JNIEXPORT void JNICALL JNI_FN(setPhase)(JNIEnv *env, jclass, jstring jphase) {
+    std::string p = jstr(env, jphase);
+    set_phase("%s", p.c_str());
 }
 
 JNIEXPORT jboolean JNICALL JNI_FN(setThreads)(JNIEnv *env, jclass, jint n_threads, jstring jcpus, jint poll) {
@@ -603,6 +700,7 @@ JNIEXPORT void JNICALL JNI_FN(clearCache)(JNIEnv *, jclass) {
 // Returns {"pp_tps":..,"pp_sd":..,"tg_tps":..,"tg_sd":..}
 JNIEXPORT jstring JNICALL JNI_FN(bench)(JNIEnv *env, jclass, jint pp, jint tg, jint reps) {
     std::lock_guard<std::mutex> lk(g.mu);
+    set_phase("speed test, %d threads, cores %s", g.n_threads, g.cpus.empty() ? "any" : g.cpus.c_str());
     g_cancel.store(false);
     if (!g.ctx) return to_jstring(env, "{\"error\":\"no context\"}");
     const llama_vocab *vocab = llama_model_get_vocab(g.model);
@@ -667,6 +765,7 @@ JNIEXPORT jstring JNICALL JNI_FN(chat)(JNIEnv *env, jclass, jobjectArray jroles,
                                        jint max_tokens, jfloat temp, jfloat top_p, jint top_k,
                                        jint seed, jboolean thinking, jobject callback) {
     std::lock_guard<std::mutex> lk(g.mu);
+    set_phase("answering, %d threads, cores %s", g.n_threads, g.cpus.empty() ? "any" : g.cpus.c_str());
     g_cancel.store(false);
     if (!g.ctx) return to_jstring(env, "{\"error\":\"No model loaded\",\"finish\":\"error\"}");
     const double t_start = now_ms();
