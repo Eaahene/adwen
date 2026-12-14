@@ -63,47 +63,94 @@ class Rag(private val context: Context) {
 
     data class Progress(val label: String, val fraction: Float)
 
-    suspend fun import(uri: Uri, spec: EmbedderSpec, onProgress: (Progress) -> Unit): Book {
-        onProgress(Progress("Reading the file", 0f))
+    /**
+     * Step 1 (fast): read the file, split it, save it. The book can be used straight away
+     * with keyword search. Call [embed] afterwards (in the background) for meaning search.
+     */
+    suspend fun import(uri: Uri, onProgress: (Progress) -> Unit): Book {
+        onProgress(Progress("Opening the file", 0f))
         val doc = withContext(Dispatchers.IO) {
-            TextExtract.read(context, uri) { p, n -> onProgress(Progress("Reading page $p of $n", 0.3f * p / n)) }
+            TextExtract.read(context, uri) { p, n -> onProgress(Progress("Reading page $p of $n", 0.9f * p / n)) }
         }
-        return index(doc, uri.toString(), spec, onProgress = onProgress)
+        return create(doc, uri.toString(), onProgress)
     }
 
-    suspend fun index(doc: DocText, source: String, spec: EmbedderSpec, save: Boolean = true, onProgress: (Progress) -> Unit): Book {
+    suspend fun create(doc: DocText, source: String, onProgress: (Progress) -> Unit = {}): Book {
         if (doc.pages.isEmpty()) throw IllegalStateException(
             "No text found. If this is a scanned PDF (photos of pages), it has no text to read.")
+        onProgress(Progress("Splitting into passages", 0.95f))
         val chunks = withContext(Dispatchers.Default) { Chunker.split(doc) }
         if (chunks.isEmpty()) throw IllegalStateException("The file has too little text")
-        val t0 = System.currentTimeMillis()
-        var vectors: List<FloatArray>? = null
+        val info = BookInfo(System.currentTimeMillis().toString(), doc.title, source, doc.pages.maxOf { it.first },
+            chunks.size, null, 0, System.currentTimeMillis(), 0)
+        return withContext(Dispatchers.IO) { library.create(info, chunks) }
+    }
+
+    /**
+     * Step 2 (slow, resumable): turn every passage into a vector with [spec]. Vectors are saved
+     * as they are made, so if the app is stopped it carries on from where it was.
+     * Returns the finished book info, or null if stopped.
+     */
+    suspend fun embed(bookId: String, spec: EmbedderSpec, onProgress: (Int, Int) -> Unit): BookInfo? {
+        if (spec.keywordsOnly) return library.info(bookId)
+        val book = withContext(Dispatchers.IO) { library.load(bookId) } ?: throw IllegalStateException("Book not found")
+        ensureEmbedder(spec)?.let { throw IllegalStateException(it) }
+        val target = storedId(spec)!!
+        var info = book.info
+        if (info.pending != target) info = withContext(Dispatchers.IO) { library.startVectors(info, target) }
+        // how many are already done (resume)
+        var dim = info.dim
+        var done = if (dim > 0) library.vectorCount(bookId, dim) else 0
+        val t0 = System.currentTimeMillis() - info.indexMs
+        val texts = book.chunks.map { spec.docPrefix + (if (it.heading.isNotBlank()) it.heading + ". " else "") + it.text }
+        onProgress(done, texts.size)
+        val ok = Engine.embedAll(texts.drop(done)) { _, vs ->
+            if (dim == 0) { dim = vs[0].size; info = info.copy(dim = dim).also { withContext(Dispatchers.IO) { library.writeInfo(it) } } }
+            withContext(Dispatchers.IO) { library.appendVectors(bookId, vs) }
+            done += vs.size
+            info = info.copy(indexMs = System.currentTimeMillis() - t0)
+            onProgress(done, texts.size)
+            currentCoroutineContext().ensureActive()
+            true
+        }
+        if (!ok || done < texts.size) {
+            withContext(Dispatchers.IO) { library.writeInfo(info) }
+            return null
+        }
+        val fin = info.copy(embedderId = target, dim = dim, pending = null, embedded = done)
+        withContext(Dispatchers.IO) { library.writeInfo(fin) }
+        open.remove(bookId)
+        return fin
+    }
+
+    /** For the built-in test: build everything in memory, nothing saved. */
+    suspend fun buildInMemory(doc: DocText, spec: EmbedderSpec, onProgress: (Progress) -> Unit): Book {
+        val chunks = withContext(Dispatchers.Default) { Chunker.split(doc) }
+        var vectors: Array<FloatArray>? = null
         var dim = 0
         if (!spec.keywordsOnly) {
             ensureEmbedder(spec)?.let { throw IllegalStateException(it) }
-            onProgress(Progress("Understanding ${chunks.size} passages", 0.3f))
             val texts = chunks.map { spec.docPrefix + (if (it.heading.isNotBlank()) it.heading + ". " else "") + it.text }
-            val vs = Engine.embedAll(texts) { i ->
-                onProgress(Progress("Understanding passage $i of ${chunks.size}", 0.3f + 0.7f * i / chunks.size)); true
-            }
-            if (vs.any { it == null } || vs.size != chunks.size) throw IllegalStateException("The search model failed on some passages")
-            vectors = vs.map { it!! }
-            dim = vectors.first().size
+            val all = ArrayList<FloatArray>()
+            Engine.embedAll(texts) { _, vs -> all += vs; onProgress(Progress("Preparing the test book", all.size.toFloat() / texts.size)); true }
+            if (all.size != texts.size) throw IllegalStateException("The search model failed")
+            vectors = all.toTypedArray(); dim = all[0].size
         }
-        val book = Book(System.currentTimeMillis().toString(), doc.title, source, doc.pages.maxOf { it.first },
-            chunks, storedId(spec), dim, System.currentTimeMillis(), System.currentTimeMillis() - t0)
-        if (save) withContext(Dispatchers.IO) { library.save(book, vectors) }
-        else open[book.id] = BookIndex(book, vectors?.toTypedArray())
-        onProgress(Progress("Ready", 1f))
+        val info = BookInfo("test-" + spec.id, doc.title, "builtin", doc.pages.maxOf { it.first }, chunks.size,
+            storedId(spec), dim, System.currentTimeMillis(), 0)
+        val book = Book(info, chunks)
+        open[info.id] = BookIndex(book, vectors)
         return book
     }
 
     fun index(book: Book): BookIndex = open.getOrPut(book.id) { BookIndex(book, library.vectors(book)) }
 
-    fun delete(book: Book) { open.remove(book.id); library.delete(book.id) }
+    fun delete(id: String) { open.remove(id); library.delete(id) }
 
     /** Which embedder a book needs for meaning search right now, or null if only keywords can be used. */
-    fun specFor(book: Book): EmbedderSpec? {
+    fun specFor(book: Book): EmbedderSpec? = specFor(book.info)
+
+    fun specFor(book: BookInfo): EmbedderSpec? {
         val id = book.embedderId ?: return null
         if (id.startsWith("self:")) {
             val cur = Engine.loaded.value?.path?.let { File(it).name }

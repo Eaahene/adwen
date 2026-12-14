@@ -18,6 +18,7 @@
     </queries>
 
     <application
+        android:name=".AdwenApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -45,6 +46,15 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local OpenAI-compatible API server for an on-device language model, used by other apps on this device or local network." />
+        </service>
+
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps an on-device language model in memory and finishes user-started work (answering, reading a textbook into a search index, tuning) while the user switches to other apps." />
         </service>
 
         <provider

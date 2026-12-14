@@ -180,14 +180,22 @@ object Engine {
 
     suspend fun embed(text: String): FloatArray? = exec("Searching") { LlamaNative.embed(text) }
 
-    /** Embed many texts in one engine turn (faster than one call each). */
-    suspend fun embedAll(texts: List<String>, onEach: (Int) -> Boolean): List<FloatArray?> = exec("Reading the book") {
-        val out = ArrayList<FloatArray?>(texts.size)
-        for ((i, t) in texts.withIndex()) {
-            out += LlamaNative.embed(t)
-            if (!onEach(i + 1)) break
+    /**
+     * Embed many texts, [group] at a time (the engine packs several per pass).
+     * Each group is its own engine turn so chat can still run in between.
+     * [onGroup] gets the vectors of each group in order; return false to stop.
+     */
+    suspend fun embedAll(texts: List<String>, group: Int = 16, onGroup: suspend (Int, List<FloatArray>) -> Boolean): Boolean {
+        var i = 0
+        while (i < texts.size) {
+            val part = texts.subList(i, minOf(texts.size, i + group))
+            val flat = exec("Reading the book") { LlamaNative.embedBatch(part.toTypedArray()) } ?: return false
+            val dim = flat.size / part.size
+            val vs = List(part.size) { k -> flat.copyOfRange(k * dim, (k + 1) * dim) }
+            if (!onGroup(i, vs)) return false
+            i += part.size
         }
-        out
+        return true
     }
 
     /** Tokens in [text] for the loaded chat model, or a rough estimate if none is loaded. */

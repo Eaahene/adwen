@@ -112,7 +112,7 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit, goLib
     val tune by vm.tune.collectAsState()
     val books by vm.books.collectAsState()
     val book by vm.activeBook.collectAsState()
-    var input by remember { mutableStateOf("") }
+    var input by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var bookMenu by remember { mutableStateOf(false) }

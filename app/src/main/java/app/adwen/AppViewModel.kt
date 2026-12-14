@@ -12,6 +12,10 @@ import app.adwen.bench.QuestionResult
 import app.adwen.bench.ResultsDir
 import app.adwen.chats.ChatStore
 import app.adwen.rag.Book
+import app.adwen.rag.BookInfo
+import app.adwen.rag.TextExtractName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.adwen.rag.EmbedderSpec
 import app.adwen.rag.Hit
 import app.adwen.rag.Rag
@@ -81,9 +85,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Library / teacher mode (RAG) ----
     val rag = Rag(app)
     private val ragBench = RagBench(app, rag)
-    val books = MutableStateFlow(rag.library.all())
-    /** The book the student is asking about in Learn (null = general chat). */
+    val books = MutableStateFlow(rag.library.infos())
+    /** The book the student is asking about in Learn (null = general chat). Loaded only when chosen. */
     val activeBook = MutableStateFlow<Book?>(null)
+    /** Books whose AI search is being prepared: id -> (done, total). */
+    val embedding = MutableStateFlow<Map<String, Pair<Int, Int>>>(emptyMap())
+    private var embedJob: Job? = null
+    /** Keep the model in memory (with a notification) when switching apps. */
+    var keepModel = settings.getBoolean("keep_model", true)
+        set(v) { field = v; settings.edit().putBoolean("keep_model", v).apply(); KeepAlive.setModel(if (v) Engine.loaded.value?.name else null) }
     val bookTask = MutableStateFlow(TaskState())
     val ragTest = MutableStateFlow(TaskState())
     val ragRows = MutableStateFlow<List<RagRow>>(emptyList())
@@ -146,7 +156,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // reopen the most recent conversation
         conversations.value.firstOrNull()?.let { openChat(it.id) }
-        settings.getString("active_book", null)?.let { id -> activeBook.value = books.value.firstOrNull { it.id == id } }
+        settings.getString("active_book", null)?.let { id -> activeBook.value = rag.library.load(id) }
+        // Keep the app alive in the background while a model is loaded or something is running.
+        KeepAlive.onUnload = { unload() }
+        viewModelScope.launch { Engine.loaded.collect { KeepAlive.setModel(if (keepModel) it?.name else null) } }
+        fun mirror(id: String, f: kotlinx.coroutines.flow.StateFlow<TaskState>) = viewModelScope.launch {
+            f.collect { t -> if (t.running) KeepAlive.start(id, t.label, t.progress) else KeepAlive.done(id) }
+        }
+        mirror("tune", tune); mirror("bench", bench); mirror("rag", ragTest); mirror("book", bookTask)
+        viewModelScope.launch { generating.collect { if (it) KeepAlive.start("chat", "Writing an answer") else KeepAlive.done("chat") } }
+        viewModelScope.launch {
+            embedding.collect { m ->
+                val e = m.entries.firstOrNull()
+                if (e == null) KeepAlive.done("embed")
+                else KeepAlive.start("embed", "Preparing AI search: ${books.value.firstOrNull { it.id == e.key }?.title ?: "book"}",
+                    e.value.first.toFloat() / e.value.second.coerceAtLeast(1))
+            }
+        }
+        // finish any book whose AI search was interrupted
+        resumeEmbedding()
         lastCrash.value = guard.checkLastRun()
         if (lastCrash.value != null) {
             // Don't reload straight away: the same step could crash again.
@@ -418,9 +446,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- Library ----
-    fun selectBook(b: Book?) {
+    fun selectBook(b: BookInfo?) {
         if (activeBook.value?.id != b?.id) newChat()
-        activeBook.value = b
+        activeBook.value = b?.let { rag.library.load(it.id) }
         settings.edit().putString("active_book", b?.id).apply()
     }
 
@@ -435,15 +463,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Add a book: usable at once with keyword search; AI search is prepared in the background. */
     fun importBook(uri: Uri) {
         val spec = EmbedderSpec.byId(embedderId)
         bookJob?.cancel()
         bookJob = viewModelScope.launch {
             bookTask.value = TaskState(true, "Opening the book", 0f)
             try {
-                val b = rag.import(uri, spec) { p -> bookTask.value = TaskState(true, p.label, p.fraction) }
-                books.value = rag.library.all()
-                bookTask.value = TaskState(false, "Added \"${b.title}\": ${b.pages} pages, ${b.chunks.size} passages", 1f)
+                val isPack = TextExtractName.isPack(ctx, uri)
+                if (isPack) {
+                    val info = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { rag.library.importPack(it) } }
+                    books.value = rag.library.infos()
+                    bookTask.value = TaskState(false, "Added \"${info.title}\" (ready-made pack)", 1f)
+                } else {
+                    val b = rag.import(uri) { p -> bookTask.value = TaskState(true, p.label, p.fraction) }
+                    books.value = rag.library.infos()
+                    bookTask.value = TaskState(false, "Added \"${b.title}\": ${b.pages} pages. You can ask questions now." +
+                        (if (!spec.keywordsOnly) " AI search is being prepared in the background." else ""), 1f)
+                    if (!spec.keywordsOnly) embedBook(b.id, spec)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 bookTask.value = TaskState(false, "Stopped", 0f); throw e
             } catch (e: Exception) {
@@ -454,12 +492,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Make (or finish) the AI search for a book. Runs one book at a time, in the background. */
+    fun embedBook(id: String, spec: EmbedderSpec) {
+        val queued = settings.getStringSet("embed_queue", emptySet())!!.toMutableSet()
+        queued += "$id|${spec.id}"
+        settings.edit().putStringSet("embed_queue", queued).apply()
+        if (embedJob?.isActive == true) return
+        embedJob = viewModelScope.launch {
+            while (true) {
+                val next = settings.getStringSet("embed_queue", emptySet())!!.firstOrNull() ?: break
+                val (bid, sid) = next.split("|", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                val sp = EmbedderSpec.byId(sid)
+                try {
+                    embedding.value = embedding.value + (bid to (0 to 1))
+                    val fin = rag.embed(bid, sp) { done, total -> embedding.value = embedding.value + (bid to (done to total)) }
+                    if (fin != null) {
+                        books.value = rag.library.infos()
+                        if (activeBook.value?.id == bid) activeBook.value = rag.library.load(bid)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    embedding.value = embedding.value - bid; throw e
+                } catch (e: Exception) {
+                    message.value = "AI search for this book could not be prepared: ${e.message}. Keyword search still works."
+                }
+                embedding.value = embedding.value - bid
+                val q = settings.getStringSet("embed_queue", emptySet())!!.toMutableSet().apply { remove(next) }
+                settings.edit().putStringSet("embed_queue", q).apply()
+            }
+        }
+    }
+
+    fun stopEmbedding() {
+        embedJob?.cancel(); Engine.cancel()
+        settings.edit().remove("embed_queue").apply()
+        embedding.value = emptyMap()
+    }
+
+    /** Books left half-done (app closed or phone restarted) carry on from where they stopped. */
+    private fun resumeEmbedding() {
+        books.value.filter { it.pending != null }.forEach { b ->
+            val sid = if (b.pending!!.startsWith("self:")) EmbedderSpec.SELF else b.pending
+            if (sid == EmbedderSpec.SELF) return@forEach  // needs that chat model loaded; user can restart it
+            embedBook(b.id, EmbedderSpec.byId(sid))
+        }
+    }
+
     fun stopBookTask() { bookJob?.cancel() }
 
-    fun deleteBook(b: Book) {
-        rag.delete(b)
+    fun deleteBook(b: BookInfo) {
+        if (b.id in embedding.value) stopEmbedding()
+        rag.delete(b.id)
         if (activeBook.value?.id == b.id) selectBook(null)
-        books.value = rag.library.all()
+        books.value = rag.library.infos()
+    }
+
+    /** Share a ready book as a pack so other tablets don't have to prepare it again. */
+    fun exportBook(b: BookInfo): java.io.File {
+        val dir = java.io.File(ctx.cacheDir, "packs").apply { mkdirs() }
+        val safe = b.title.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "book" }
+        return rag.library.exportPack(b.id, java.io.File(dir, "$safe.adwenbook"))
     }
 
     fun runRagTest(spec: EmbedderSpec) {

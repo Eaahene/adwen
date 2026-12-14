@@ -66,6 +66,7 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
     var confirmBig by remember { mutableStateOf<CatalogModel?>(null) }
     var url by remember { mutableStateOf("") }
     var wifiOnly by remember { mutableStateOf(vm.wifiOnly) }
+    var keepModel by remember { mutableStateOf(vm.keepModel) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importFile(it) } }
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
@@ -166,6 +167,14 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
         }
         item {
             SectionTitle("Download models")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep the model ready when I switch apps", style = MaterialTheme.typography.bodyMedium)
+                    Text("Shows a notification while a model is loaded. Turn off to free memory for other apps.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = keepModel, onCheckedChange = { keepModel = it; vm.keepModel = it })
+            }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
                 Text("Download on Wi-Fi only", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; vm.wifiOnly = it })

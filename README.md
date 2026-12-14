@@ -73,6 +73,19 @@ repository secrets: `ADWEN_KEYSTORE` (base64 of the .jks), `ADWEN_KEYSTORE_PASSW
 `ADWEN_KEY_ALIAS`, `ADWEN_KEY_PASSWORD`. (Changing the key later means users must
 uninstall once.)
 
+## Textbooks on many tablets (book packs)
+
+Preparing AI search for a long textbook takes minutes on a phone. For a school, do it once:
+
+1. On a laptop: `pip install llama-cpp-python pypdf numpy`, download
+   [bge-small-en-v1.5-q8_0.gguf](https://huggingface.co/ggml-org/bge-small-en-v1.5-Q8_0-GGUF), then
+   `python tools/adwen_book_pack.py --model bge-small-en-v1.5-q8_0.gguf --out packs textbooks/*.pdf`
+2. Copy the `.adwenbook` files to the tablets (USB, Bluetooth, shared folder or MDM) and add them in **Library**.
+   They are ready at once, with no preparing on the tablet.
+
+A book prepared on one tablet can also be shared from the Library (**Share**) as a pack.
+Packs hold the book's passages and search vectors; the splitting rules in the tool match the app.
+
 ## Adding a model to the catalog
 
 Edit `app/src/main/assets/catalog.json`. The app also fetches `models.json` from

@@ -6,7 +6,6 @@ import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -19,13 +18,38 @@ data class Chunk(val index: Int, val page: Int, val heading: String, val text: S
 /** How a book was made searchable. */
 enum class SearchKind { KEYWORDS, EMBEDDING }
 
-data class Book(
-    val id: String, val title: String, val source: String, val pages: Int,
-    val chunks: List<Chunk>, val embedderId: String?, val dim: Int, val created: Long,
-    val indexMs: Long,
+/** What the Library list needs, without the book's text (cheap to load for many books). */
+data class BookInfo(
+    val id: String, val title: String, val source: String, val pages: Int, val passages: Int,
+    /** Search model whose vectors are complete, or null (keywords only). "self:<file>" = a chat model. */
+    val embedderId: String?, val dim: Int, val created: Long, val indexMs: Long,
+    /** Search model whose vectors are still being made (resumes after a restart). */
+    val pending: String? = null,
+    /** Passages already turned into vectors for [pending]. */
+    val embedded: Int = 0,
 ) {
     val kind get() = if (embedderId != null && dim > 0) SearchKind.EMBEDDING else SearchKind.KEYWORDS
-    val words get() = chunks.sumOf { it.text.split(' ').size }
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("source", source).put("pages", pages)
+        .put("passages", passages).put("embedder", embedderId ?: "").put("dim", dim).put("created", created)
+        .put("index_ms", indexMs).put("pending", pending ?: "")
+
+    companion object {
+        fun fromJson(o: JSONObject, passages: Int = o.optInt("passages")) = BookInfo(
+            o.getString("id"), o.getString("title"), o.optString("source"), o.optInt("pages"), passages,
+            o.optString("embedder").ifEmpty { null }, o.optInt("dim"), o.optLong("created"), o.optLong("index_ms"),
+            o.optString("pending").ifEmpty { null })
+    }
+}
+
+/** A book with its text, loaded only when it is opened. */
+data class Book(val info: BookInfo, val chunks: List<Chunk>) {
+    val id get() = info.id
+    val title get() = info.title
+    val pages get() = info.pages
+    val embedderId get() = info.embedderId
+    val dim get() = info.dim
+    val kind get() = info.kind
 }
 
 data class Hit(val chunk: Chunk, val score: Double, val bm25Rank: Int?, val vecRank: Int?)
@@ -81,25 +105,32 @@ object TextExtract {
         return DocText(title, pages)
     }
 
+    /** One pass over the PDF; a form-feed marks each page end so pages can be split afterwards. */
     private fun readPdf(ctx: Context, uri: Uri, title: String, onPage: (Int, Int) -> Unit): DocText {
         com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(ctx.applicationContext)
         val pages = ArrayList<Pair<Int, String>>()
+        var docTitle: String? = null
         ctx.contentResolver.openInputStream(uri)!!.use { input ->
             com.tom_roush.pdfbox.pdmodel.PDDocument.load(input,
                 com.tom_roush.pdfbox.io.MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val n = doc.numberOfPages
-                val strip = com.tom_roush.pdfbox.text.PDFTextStripper()
-                strip.sortByPosition = true
-                for (p in 1..n) {
-                    strip.startPage = p; strip.endPage = p
-                    val t = try { strip.getText(doc) } catch (_: Exception) { "" }
-                    if (t.isNotBlank()) pages += p to t
-                    onPage(p, n)
+                val sb = StringBuilder()
+                val strip = object : com.tom_roush.pdfbox.text.PDFTextStripper() {
+                    override fun endPage(page: com.tom_roush.pdfbox.pdmodel.PDPage?) {
+                        super.endPage(page)
+                        onPage(currentPageNo, n)
+                    }
                 }
-                doc.documentInformation?.title?.takeIf { it.isNotBlank() }?.let { return DocText(it.trim(), pages) }
+                strip.sortByPosition = true
+                strip.pageEnd = "\u000C"
+                val w = java.io.StringWriter()
+                strip.writeText(doc, w)
+                sb.append(w.toString())
+                sb.split('\u000C').forEachIndexed { i, t -> if (t.isNotBlank() && i < n) pages += (i + 1) to t }
+                docTitle = doc.documentInformation?.title?.takeIf { it.isNotBlank() }?.trim()
             }
         }
-        return DocText(title, pages)
+        return DocText(docTitle ?: title, pages)
     }
 }
 
@@ -208,38 +239,78 @@ class Bm25(chunks: List<Chunk>) {
     }
 }
 
-/** Books saved in the app's private storage: book.json + vectors.bin per book. */
+/**
+ * Books in the app's private storage, one folder each:
+ * meta.json (small, read at start), chunks.json (the text, read when opened),
+ * vectors.bin (float32 vectors, appended as they are made, so indexing can resume).
+ * A ".adwenbook" pack is the same three files in a zip, to copy a ready book to other tablets.
+ */
 class Library(context: Context) {
     private val root = File(context.filesDir, "library").apply { mkdirs() }
+    private fun dir(id: String) = File(root, id)
 
-    fun all(): List<Book> = (root.listFiles() ?: emptyArray()).filter { it.isDirectory }
-        .mapNotNull { load(it.name) }.sortedByDescending { it.created }
+    fun infos(): List<BookInfo> = (root.listFiles() ?: emptyArray()).filter { it.isDirectory }
+        .mapNotNull { info(it.name) }.sortedByDescending { it.created }
 
-    fun load(id: String): Book? = try {
-        val o = JSONObject(File(root, "$id/book.json").readText())
-        val a = o.getJSONArray("chunks")
-        Book(o.getString("id"), o.getString("title"), o.optString("source"), o.optInt("pages"),
-            (0 until a.length()).map { i -> a.getJSONObject(i).let { Chunk(i, it.getInt("p"), it.optString("h"), it.getString("t")) } },
-            o.optString("embedder").ifEmpty { null }, o.optInt("dim"), o.optLong("created"), o.optLong("index_ms"))
+    fun info(id: String): BookInfo? = try {
+        val d = dir(id)
+        migrateOld(d)
+        val i = BookInfo.fromJson(JSONObject(File(d, "meta.json").readText()))
+        if (i.pending != null && i.dim > 0) i.copy(embedded = vectorCount(id, i.dim)) else i
     } catch (_: Exception) { null }
 
-    fun save(b: Book, vectors: List<FloatArray>?) {
-        val dir = File(root, b.id).apply { mkdirs() }
-        val o = JSONObject().put("id", b.id).put("title", b.title).put("source", b.source).put("pages", b.pages)
-            .put("embedder", b.embedderId ?: "").put("dim", b.dim).put("created", b.created).put("index_ms", b.indexMs)
-            .put("chunks", JSONArray().apply { b.chunks.forEach { put(JSONObject().put("p", it.page).put("h", it.heading).put("t", it.text)) } })
-        File(dir, "book.json").writeText(o.toString())
-        val vf = File(dir, "vectors.bin")
-        if (vectors == null) { vf.delete(); return }
-        DataOutputStream(vf.outputStream().buffered()).use { out ->
-            val bb = ByteBuffer.allocate(4 * b.dim).order(ByteOrder.LITTLE_ENDIAN)
-            for (v in vectors) { bb.clear(); v.forEach { bb.putFloat(it) }; out.write(bb.array()) }
-        }
+    /** v0.1.11 kept everything in book.json. */
+    private fun migrateOld(d: File) {
+        val old = File(d, "book.json")
+        if (File(d, "meta.json").exists() || !old.exists()) return
+        val o = JSONObject(old.readText())
+        File(d, "chunks.json").writeText(o.getJSONArray("chunks").toString())
+        val n = o.getJSONArray("chunks").length()
+        File(d, "meta.json").writeText(BookInfo.fromJson(o, n).toJson().toString())
+        old.delete()
+    }
+
+    fun load(id: String): Book? = try {
+        val i = info(id) ?: throw IllegalStateException()
+        val a = JSONArray(File(dir(id), "chunks.json").readText())
+        Book(i, (0 until a.length()).map { k -> a.getJSONObject(k).let { Chunk(k, it.getInt("p"), it.optString("h"), it.getString("t")) } })
+    } catch (_: Exception) { null }
+
+    fun create(info: BookInfo, chunks: List<Chunk>): Book {
+        val d = dir(info.id).apply { mkdirs() }
+        File(d, "chunks.json").writeText(JSONArray().apply {
+            chunks.forEach { put(JSONObject().put("p", it.page).put("h", it.heading).put("t", it.text)) }
+        }.toString())
+        writeInfo(info)
+        return Book(info, chunks)
+    }
+
+    fun writeInfo(info: BookInfo) {
+        val tmp = File(dir(info.id), "meta.json.tmp")
+        tmp.writeText(info.toJson().toString())
+        tmp.renameTo(File(dir(info.id), "meta.json"))
+    }
+
+    /** Start (or restart) making vectors with another search model. */
+    fun startVectors(info: BookInfo, pending: String): BookInfo {
+        File(dir(info.id), "vectors.bin").delete()
+        return info.copy(pending = pending, dim = 0, embedderId = null, embedded = 0).also { writeInfo(it) }
+    }
+
+    fun vectorCount(id: String, dim: Int): Int =
+        if (dim <= 0) 0 else (File(dir(id), "vectors.bin").length() / (4L * dim)).toInt()
+
+    fun appendVectors(id: String, vs: List<FloatArray>) {
+        if (vs.isEmpty()) return
+        val dim = vs[0].size
+        val bb = ByteBuffer.allocate(4 * dim * vs.size).order(ByteOrder.LITTLE_ENDIAN)
+        vs.forEach { v -> v.forEach { bb.putFloat(it) } }
+        java.io.FileOutputStream(File(dir(id), "vectors.bin"), true).use { it.write(bb.array()) }
     }
 
     fun vectors(b: Book): Array<FloatArray>? {
-        val vf = File(root, "${b.id}/vectors.bin")
-        if (!vf.exists() || b.dim <= 0) return null
+        val vf = File(dir(b.id), "vectors.bin")
+        if (b.kind != SearchKind.EMBEDDING || !vf.exists()) return null
         val n = (vf.length() / (4L * b.dim)).toInt()
         if (n != b.chunks.size) return null
         val out = Array(n) { FloatArray(b.dim) }
@@ -254,7 +325,43 @@ class Library(context: Context) {
         return out
     }
 
-    fun delete(id: String) { File(root, id).deleteRecursively() }
+    fun delete(id: String) { dir(id).deleteRecursively() }
+
+    /** Zip a ready book so it can be copied to other phones and tablets. */
+    fun exportPack(id: String, out: File): File {
+        java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { z ->
+            for (name in listOf("meta.json", "chunks.json", "vectors.bin")) {
+                val f = File(dir(id), name)
+                if (!f.exists()) continue
+                z.putNextEntry(java.util.zip.ZipEntry(name)); f.inputStream().use { it.copyTo(z) }; z.closeEntry()
+            }
+        }
+        return out
+    }
+
+    /** Add a book from a pack. Gets a new id so the same pack can't clash with a book already here. */
+    fun importPack(input: java.io.InputStream): BookInfo {
+        val id = System.currentTimeMillis().toString()
+        val d = dir(id).apply { mkdirs() }
+        try {
+            java.util.zip.ZipInputStream(input.buffered()).use { z ->
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    if (e.name in setOf("meta.json", "chunks.json", "vectors.bin")) File(d, e.name).outputStream().use { z.copyTo(it) }
+                }
+            }
+            val o = JSONObject(File(d, "meta.json").readText())
+            val n = JSONArray(File(d, "chunks.json").readText()).length()
+            var i = BookInfo.fromJson(o, n).copy(id = id, created = System.currentTimeMillis(), pending = null)
+            if (i.dim > 0 && vectorCount(id, i.dim) != n) i = i.copy(embedderId = null, dim = 0)
+            if (i.embedderId == null) File(d, "vectors.bin").delete()
+            writeInfo(i)
+            return i
+        } catch (e: Exception) {
+            d.deleteRecursively()
+            throw IllegalStateException("This is not a valid Adwen book pack")
+        }
+    }
 }
 
 /** In-memory search over one book: keywords (BM25), meaning (embeddings), or both fused. */
@@ -290,5 +397,13 @@ class BookIndex(val book: Book, private val vectors: Array<FloatArray>?) {
 
     companion object {
         fun cosineNorm(v: FloatArray): Double = sqrt(v.sumOf { (it * it).toDouble() })
+    }
+}
+
+object TextExtractName {
+    /** A ready-made book pack (.adwenbook) rather than a document to read. */
+    fun isPack(ctx: Context, uri: Uri): Boolean {
+        val n = TextExtract.displayName(ctx, uri).lowercase()
+        return n.endsWith(".adwenbook") || n.endsWith(".zip")
     }
 }

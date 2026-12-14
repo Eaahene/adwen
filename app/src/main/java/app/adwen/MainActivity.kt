@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
@@ -37,11 +36,18 @@ import androidx.compose.material.icons.filled.Science
 import app.adwen.ui.ModelsScreen
 
 class MainActivity : ComponentActivity() {
-    private val vm: AppViewModel by viewModels()
+    // Lives with the process (not this screen), so switching apps doesn't reset anything.
+    private val vm: AppViewModel by lazy {
+        androidx.lifecycle.ViewModelProvider(application as AdwenApp,
+            androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application))[AppViewModel::class.java]
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         setContent { AdwenTheme { App(vm) } }
     }
 

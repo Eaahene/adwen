@@ -82,7 +82,9 @@ struct Embedder {
     llama_context *ctx = nullptr;
     bool self = false;
     int n_embd = 0;
-    int n_ctx = 0;
+    int n_ctx = 0;      // whole batch
+    int per_seq = 0;    // max tokens per text
+    int seq_max = 1;
     std::string desc;
 };
 Embedder g_emb;
@@ -733,10 +735,15 @@ JNIEXPORT jboolean JNICALL JNI_FN(embedLoad)(JNIEnv *env, jclass, jstring jpath,
     }
     auto cp = llama_context_default_params();
     int train = llama_model_n_ctx_train(g_emb.model);
-    cp.n_ctx = std::min(512, train > 0 ? train : 512);
+    int per_seq = std::min(512, train > 0 ? train : 512);
+    // Dedicated embedding models are small: embed several passages per pass.
+    // The chat model would need a big KV cache for that, so it does one at a time.
+    int seqs = g_emb.self ? 1 : 8;
+    cp.n_ctx = per_seq * (g_emb.self ? 1 : 4);
     cp.n_batch = cp.n_ctx;
     cp.n_ubatch = cp.n_ctx;
-    cp.n_seq_max = 1;
+    cp.n_seq_max = seqs;
+    cp.kv_unified = true;
     cp.embeddings = true;
     cp.pooling_type = g_emb.self ? LLAMA_POOLING_TYPE_MEAN : LLAMA_POOLING_TYPE_UNSPECIFIED;
     int nt = std::max(1, std::min(4, (int) n_threads));
@@ -751,6 +758,8 @@ JNIEXPORT jboolean JNICALL JNI_FN(embedLoad)(JNIEnv *env, jclass, jstring jpath,
     }
     g_emb.n_embd = llama_model_n_embd_out(g_emb.model);
     g_emb.n_ctx = (int) llama_n_ctx(g_emb.ctx);
+    g_emb.per_seq = std::min(per_seq, g_emb.n_ctx);
+    g_emb.seq_max = seqs;
     char buf[256];
     llama_model_desc(g_emb.model, buf, sizeof buf);
     g_emb.desc = buf;
@@ -771,10 +780,10 @@ JNIEXPORT jfloatArray JNICALL JNI_FN(embed)(JNIEnv *env, jclass, jstring jtext) 
     set_phase("embedding text");
     std::string text = jstr(env, jtext);
     std::vector<llama_token> toks = common_tokenize(g_emb.ctx, text, true, true);
-    if ((int) toks.size() > g_emb.n_ctx) {
+    if ((int) toks.size() > g_emb.per_seq) {
         // keep the final special token (e.g. [SEP]) of encoder models
         llama_token last = toks.back();
-        toks.resize(g_emb.n_ctx);
+        toks.resize(g_emb.per_seq);
         if (!g_emb.self) toks.back() = last;
     }
     if (toks.empty()) return nullptr;
@@ -788,6 +797,52 @@ JNIEXPORT jfloatArray JNICALL JNI_FN(embed)(JNIEnv *env, jclass, jstring jtext) 
     common_embd_normalize(e, out.data(), g_emb.n_embd, 2);
     jfloatArray arr = env->NewFloatArray(g_emb.n_embd);
     env->SetFloatArrayRegion(arr, 0, g_emb.n_embd, out.data());
+    return arr;
+}
+
+// Many texts -> one flat array of L2-normalised vectors (n * dim), several per pass.
+// Returns null on failure.
+JNIEXPORT jfloatArray JNICALL JNI_FN(embedBatch)(JNIEnv *env, jclass, jobjectArray jtexts) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (!g_emb.ctx) return nullptr;
+    set_phase("embedding passages");
+    g_cancel.store(false);
+    const int n = env->GetArrayLength(jtexts);
+    const int dim = g_emb.n_embd;
+    std::vector<std::vector<llama_token>> toks(n);
+    for (int i = 0; i < n; i++) {
+        auto js = (jstring) env->GetObjectArrayElement(jtexts, i);
+        toks[i] = common_tokenize(g_emb.ctx, jstr(env, js), true, true);
+        env->DeleteLocalRef(js);
+        if ((int) toks[i].size() > g_emb.per_seq) {
+            llama_token last = toks[i].back();
+            toks[i].resize(g_emb.per_seq);
+            if (!g_emb.self) toks[i].back() = last;
+        }
+        if (toks[i].empty()) toks[i].push_back(0);
+    }
+    std::vector<float> out((size_t) n * dim, 0.0f);
+    int i = 0;
+    while (i < n) {
+        if (g_cancel.load()) return nullptr;
+        // pack whole texts until the batch or the sequence slots are full
+        int j = i, used = 0;
+        while (j < n && j - i < g_emb.seq_max && used + (int) toks[j].size() <= g_emb.n_ctx) { used += (int) toks[j].size(); j++; }
+        if (j == i) j = i + 1;  // single text longer than the batch: already truncated, so it fits
+        llama_memory_clear(llama_get_memory(g_emb.ctx), true);
+        common_batch batch(g_emb.ctx);
+        for (int k = i; k < j; k++)
+            for (size_t t = 0; t < toks[k].size(); t++) batch.add(toks[k][t], (llama_pos) t, k - i, true);
+        if (llama_process(g_emb.ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) < 0) return nullptr;
+        for (int k = i; k < j; k++) {
+            const float *e = llama_get_embeddings_seq(g_emb.ctx, k - i);
+            if (!e) return nullptr;
+            common_embd_normalize(e, out.data() + (size_t) k * dim, dim, 2);
+        }
+        i = j;
+    }
+    jfloatArray arr = env->NewFloatArray((jsize) out.size());
+    env->SetFloatArrayRegion(arr, 0, (jsize) out.size(), out.data());
     return arr;
 }
 

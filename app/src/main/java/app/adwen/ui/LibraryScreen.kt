@@ -37,7 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.adwen.AppViewModel
 import app.adwen.engine.Engine
-import app.adwen.rag.Book
+import app.adwen.rag.BookInfo
 import app.adwen.rag.EmbedderSpec
 import app.adwen.rag.SearchKind
 import java.text.DateFormat
@@ -50,8 +50,10 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
     val task by vm.bookTask.collectAsState()
     val dl by vm.embedderDownload.collectAsState()
     val loaded by Engine.loaded.collectAsState()
+    val embedding by vm.embedding.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var embedder by remember { mutableStateOf(vm.embedderId) }
-    var confirmDelete by remember { mutableStateOf<Book?>(null) }
+    var confirmDelete by remember { mutableStateOf<BookInfo?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importBook(it) } }
     val spec = EmbedderSpec.byId(embedder)
     val specReady = when {
@@ -66,7 +68,8 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             InfoCard {
                 Text("Add a book", style = MaterialTheme.typography.titleLarge)
-                Text("A PDF with real text (not scanned photos) or a .txt file. It is read once and stored on this phone.",
+                Text("A PDF with real text (not scanned photos), a .txt file, or a ready-made .adwenbook pack shared from another " +
+                    "phone. You can ask questions as soon as it is added; AI search is prepared in the background.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 Text("How to search the book", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
@@ -98,9 +101,9 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
                             color = MaterialTheme.colorScheme.secondary)
                         TextButton(onClick = { vm.stopBookTask() }) { Text("Stop") }
                     }
-                    else -> Button(onClick = { picker.launch(arrayOf("application/pdf", "text/plain", "text/markdown")) },
+                    else -> Button(onClick = { picker.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "application/zip", "application/octet-stream")) },
                         modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)); Text("  Choose a PDF or text file")
+                        Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)); Text("  Choose a PDF, text file or book pack")
                     }
                 }
                 if (!task.running && task.label.isNotEmpty()) Text(task.label, style = MaterialTheme.typography.bodySmall,
@@ -118,7 +121,7 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
                     Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = MaterialTheme.colorScheme.secondary)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(b.title, style = MaterialTheme.typography.titleLarge, maxLines = 2)
-                        Text("${b.pages} pages · ${b.chunks.size} passages · added ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(b.created))}",
+                        Text("${b.pages} pages · ${b.passages} passages · added ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(b.created))}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -131,7 +134,23 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
                     else -> EmbedderSpec.ALL.firstOrNull { it.id == eid }?.name ?: eid
                 }
                 KeyValue("Search", if (b.kind == SearchKind.EMBEDDING) "$searchName + keywords" else searchName)
-                if (b.indexMs > 0) KeyValue("Time to prepare", "%.1f s".format(b.indexMs / 1000.0))
+                if (b.indexMs > 0 && b.kind == SearchKind.EMBEDDING) KeyValue("Time to prepare AI search", "%.0f s".format(b.indexMs / 1000.0))
+                val prog = embedding[b.id]
+                if (prog != null) {
+                    Text("Preparing AI search: ${prog.first} of ${prog.second} passages. Keyword search works meanwhile; " +
+                        "you can use other apps.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                    LinearProgressIndicator(progress = { prog.first.toFloat() / prog.second.coerceAtLeast(1) },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), color = MaterialTheme.colorScheme.secondary)
+                    TextButton(onClick = { vm.stopEmbedding() }) { Text("Pause (continues next time you open Adwen)") }
+                } else if (b.pending != null) {
+                    Text("AI search was paused at ${b.embedded} of ${b.passages} passages.", style = MaterialTheme.typography.bodySmall,
+                        color = WarnAmber, modifier = Modifier.padding(top = 8.dp))
+                    TextButton(onClick = { vm.embedBook(b.id, if (b.pending.startsWith("self:")) EmbedderSpec.CHAT_MODEL else EmbedderSpec.byId(b.pending)) }) {
+                        Text("Continue")
+                    }
+                } else if (b.kind == SearchKind.KEYWORDS && !spec.keywordsOnly && specReady) {
+                    TextButton(onClick = { vm.embedBook(b.id, spec) }) { Text("Add AI search with ${spec.name}") }
+                }
                 if (b.kind == SearchKind.EMBEDDING && vm.rag.specFor(b) == null) Text(
                     "The search model used for this book is not available now, so keyword search will be used.",
                     style = MaterialTheme.typography.bodySmall, color = WarnAmber, modifier = Modifier.padding(top = 6.dp))
@@ -140,6 +159,13 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
                     if (isActive) { Badge("Studying this", OkGreen); Spacer(Modifier.weight(1f)); Button(onClick = goLearn) { Text("Ask") } }
                     else Button(onClick = { vm.selectBook(b); goLearn() }) { Text("Study this book") }
                     if (!isActive) Spacer(Modifier.weight(1f))
+                    TextButton(enabled = prog == null, onClick = {
+                        val f = vm.exportBook(b)
+                        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                        ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND)
+                            .setType("application/octet-stream").putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share book pack"))
+                    }) { Text("Share") }
                     TextButton(onClick = { confirmDelete = b }) { Text("Delete") }
                 }
             }

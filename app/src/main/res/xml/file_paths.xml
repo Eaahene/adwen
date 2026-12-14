@@ -2,4 +2,5 @@
 <paths>
     <external-files-path name="results" path="results/" />
     <files-path name="results_internal" path="results/" />
+    <cache-path name="packs" path="packs/" />
 </paths>

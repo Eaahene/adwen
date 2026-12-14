@@ -20,6 +20,7 @@ object LlamaNative {
     @JvmStatic external fun embedUnload()
     @JvmStatic external fun embedDim(): Int
     @JvmStatic external fun embed(text: String): FloatArray?
+    @JvmStatic external fun embedBatch(texts: Array<String>): FloatArray?
     @JvmStatic external fun countTokens(text: String): Int
     @JvmStatic external fun setCrashFile(path: String)
     @JvmStatic external fun setPhase(phase: String)

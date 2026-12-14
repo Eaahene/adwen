@@ -68,7 +68,7 @@ class RagBench(private val context: Context, private val rag: Rag) {
         res.file("device.json").writeText(Device.info(context).put("mode", "rag").toString(2))
         onProgress("Preparing the test book with ${spec.name}", 0f, null)
         val text = context.assets.open("rag/sample_book.txt").bufferedReader().readText()
-        val book = rag.index(TextExtract.fromPlainText("Integrated Science sample", text), "builtin", spec, save = false) { p ->
+        val book = rag.buildInMemory(TextExtract.fromPlainText("Integrated Science sample", text), spec) { p ->
             onProgress(p.label, 0.1f * p.fraction, null)
         }
         val qs = questions()
