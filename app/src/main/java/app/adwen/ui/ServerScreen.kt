@@ -42,7 +42,7 @@ import app.adwen.engine.Engine
 import app.adwen.server.ServerService
 
 @Composable
-fun ServerScreen(vm: AppViewModel, modifier: Modifier) {
+fun ServerScreen(vm: AppViewModel, modifier: Modifier, header: Boolean = true) {
     val ctx = LocalContext.current
     val st by ServerService.state.collectAsState()
     val loaded by Engine.loaded.collectAsState()
@@ -57,7 +57,7 @@ fun ServerScreen(vm: AppViewModel, modifier: Modifier) {
     }
 
     Column(modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
-        ScreenHeader("Server", "Share the loaded model with other apps")
+        if (header) ScreenHeader("Server", "Share the loaded model with other apps")
         Text("Lets other apps use the loaded model through an OpenAI-compatible API (the same one llama-server and " +
             "Magnitude offer). Works with any OpenAI client: set the base URL below and any API key.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

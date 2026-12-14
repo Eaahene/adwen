@@ -7,10 +7,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -32,9 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import app.adwen.ui.AdwenTheme
 import app.adwen.ui.ChatScreen
+import app.adwen.ui.LabScreen
+import app.adwen.ui.LibraryScreen
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Science
 import app.adwen.ui.ModelsScreen
-import app.adwen.ui.ServerScreen
-import app.adwen.ui.TuneScreen
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
@@ -53,39 +53,42 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun App(vm: AppViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(if (vm.local.value.isEmpty()) 0 else 1) }
+    var tab by rememberSaveable { mutableIntStateOf(if (vm.local.value.isEmpty()) 2 else 0) }
     val snack = remember { SnackbarHostState() }
     val msg by vm.message.collectAsState()
     LaunchedEffect(msg) {
         msg?.let { snack.showSnackbar(it); vm.message.value = null }
     }
     val tabs = listOf(
-        Triple("Models", Icons.Filled.Storage, 0),
-        Triple("Chat", Icons.AutoMirrored.Filled.Chat, 1),
-        Triple("Tune & test", Icons.Filled.Speed, 2),
-        Triple("Server", Icons.Filled.Dns, 3),
+        Triple("Learn", Icons.Filled.School, 0),
+        Triple("Library", Icons.AutoMirrored.Filled.MenuBook, 1),
+        Triple("Models", Icons.Filled.Memory, 2),
+        Triple("Lab", Icons.Filled.Science, 3),
     )
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
-        bottomBar = {
+        bottomBar = { androidx.compose.foundation.layout.Column {
+            androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                 tabs.forEach { (label, icon, i) ->
                     NavigationBarItem(selected = tab == i, onClick = { tab = i },
                         icon = { Icon(icon, label) }, label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onPrimary,
-                            indicatorColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary))
+                            selectedIconColor = MaterialTheme.colorScheme.secondary,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant))
                 }
             }
-        },
+        } },
     ) { pad ->
         val m = Modifier.padding(pad)
         when (tab) {
-            0 -> ModelsScreen(vm, m) { tab = 1 }
-            1 -> ChatScreen(vm, m) { tab = 0 }
-            2 -> TuneScreen(vm, m)
-            else -> ServerScreen(vm, m)
+            0 -> ChatScreen(vm, m, goModels = { tab = 2 }, goLibrary = { tab = 1 })
+            1 -> LibraryScreen(vm, m) { tab = 0 }
+            2 -> ModelsScreen(vm, m) { tab = 0 }
+            else -> LabScreen(vm, m)
         }
     }
 }

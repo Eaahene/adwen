@@ -117,6 +117,7 @@ object Engine {
         val cur = _loaded.value
         if (cur == null || cur.path != path || cur.config.mmap != cfg.mmap || cur.config.repack != cfg.repack) {
             _loaded.value = null
+            if (_embedder.value?.startsWith("self:") == true) _embedder.value = null
             if (!File(path).exists()) return@exec "Model file is missing"
             if (!LlamaNative.loadModel(path, cfg.mmap, cfg.repack)) return@exec LlamaNative.lastError()
         }
@@ -137,6 +138,7 @@ object Engine {
     }
 
     suspend fun unload() = exec("Unloading") {
+        if (_embedder.value?.startsWith("self:") == true) _embedder.value = null
         LlamaNative.unload()
         _loaded.value = null
     }
@@ -160,6 +162,40 @@ object Engine {
         }
 
     /** Mixture-of-experts streaming counters since the last reset ({"moe":false} for dense models). */
+    /** Which embedder is loaded: a file path, "self" (the chat model) or null. */
+    private val _embedder = MutableStateFlow<String?>(null)
+    val embedder: StateFlow<String?> = _embedder
+
+    /** Load an embedding model (path) or use the chat model itself (path = null). Returns an error or null. */
+    suspend fun loadEmbedder(path: String?): String? = exec("Loading search model") {
+        val key = path ?: "self:" + (_loaded.value?.path ?: "")
+        if (_embedder.value == key) return@exec null
+        _embedder.value = null
+        if (!LlamaNative.embedLoad(path ?: "", 4)) return@exec LlamaNative.lastError()
+        _embedder.value = key
+        null
+    }
+
+    suspend fun unloadEmbedder() = exec("Unloading search model") { LlamaNative.embedUnload(); _embedder.value = null }
+
+    suspend fun embed(text: String): FloatArray? = exec("Searching") { LlamaNative.embed(text) }
+
+    /** Embed many texts in one engine turn (faster than one call each). */
+    suspend fun embedAll(texts: List<String>, onEach: (Int) -> Boolean): List<FloatArray?> = exec("Reading the book") {
+        val out = ArrayList<FloatArray?>(texts.size)
+        for ((i, t) in texts.withIndex()) {
+            out += LlamaNative.embed(t)
+            if (!onEach(i + 1)) break
+        }
+        out
+    }
+
+    /** Tokens in [text] for the loaded chat model, or a rough estimate if none is loaded. */
+    suspend fun countTokens(text: String): Int = exec("Counting") {
+        val n = if (_loaded.value != null) LlamaNative.countTokens(text) else -1
+        if (n >= 0) n else (text.length / 3.6).toInt() + 1
+    }
+
     /** Forget the cached prompt (KV cache) so nothing from earlier chats stays in memory. */
     suspend fun clearCache() = exec("Clearing cache") { if (_loaded.value != null) LlamaNative.clearCache() }
 

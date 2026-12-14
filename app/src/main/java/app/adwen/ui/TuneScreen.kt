@@ -37,7 +37,7 @@ import app.adwen.models.LocalModel
 import java.io.File
 
 @Composable
-fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
+fun TuneScreen(vm: AppViewModel, modifier: Modifier, header: Boolean = true) {
     val local by vm.local.collectAsState()
     val loaded by Engine.loaded.collectAsState()
     val tune by vm.tune.collectAsState()
@@ -65,7 +65,7 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier) {
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
         item {
-            ScreenHeader("Tune & test", "Find the fastest settings and measure this phone")
+            if (header) ScreenHeader("Tune & test", "Find the fastest settings and measure this phone")
             crash?.let { c ->
                 InfoCard {
                     Badge("Adwen closed unexpectedly", BadRed)

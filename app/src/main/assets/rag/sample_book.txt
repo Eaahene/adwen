@@ -1,0 +1,83 @@
+=== Page 1 ===
+Living Things Are Made of Cells
+
+A cell is the smallest unit of life. Every living thing, from a tiny bacterium to a mango tree or a human being, is made of one or more cells. Organisms made of only one cell, such as Amoeba, are called unicellular. Organisms made of many cells, such as plants and animals, are called multicellular.
+
+Most cells are too small to see with the naked eye, so scientists use a microscope to study them. A typical animal cell has three main parts. The cell membrane is a thin layer that surrounds the cell and controls what enters and leaves it. The cytoplasm is the jelly-like substance inside the cell where many chemical reactions take place. The nucleus controls the activities of the cell and contains the genetic material.
+
+Plant cells have the same three parts, but they also have a cell wall made of cellulose, which gives the cell a fixed shape and support. Plant cells also contain chloroplasts, which hold the green pigment chlorophyll, and a large central vacuole filled with cell sap.
+
+=== Page 2 ===
+Photosynthesis
+
+Green plants make their own food by a process called photosynthesis. During photosynthesis, the plant uses light energy from the sun to turn carbon dioxide and water into glucose. Oxygen is given off as a by-product.
+
+The word equation for photosynthesis is: carbon dioxide + water, in the presence of light and chlorophyll, gives glucose + oxygen.
+
+Photosynthesis takes place mainly in the leaves, inside the chloroplasts. Chlorophyll absorbs the light energy. Water is absorbed from the soil by the roots and carried to the leaves through the xylem. Carbon dioxide enters the leaf from the air through tiny pores called stomata, found mostly on the underside of the leaf.
+
+The glucose made can be used at once for energy, or changed into starch and stored. A simple test for starch is to add iodine solution to a leaf that has been boiled in alcohol; the leaf turns blue-black if starch is present. Factors that affect the rate of photosynthesis include light intensity, the amount of carbon dioxide, temperature and the supply of water.
+
+=== Page 3 ===
+Respiration
+
+Respiration is the process by which living cells break down food to release energy. All living things respire, both plants and animals, during the day and at night.
+
+In aerobic respiration, glucose reacts with oxygen to release a large amount of energy. Carbon dioxide and water are produced as waste products. The word equation is: glucose + oxygen gives carbon dioxide + water + energy. Aerobic respiration takes place in the mitochondria of cells.
+
+When there is not enough oxygen, some cells carry out anaerobic respiration. In yeast, anaerobic respiration produces ethanol (alcohol) and carbon dioxide; this is called fermentation and it is used in making bread and palm wine. In human muscles during hard exercise, anaerobic respiration produces lactic acid, which causes muscle tiredness and cramps. Anaerobic respiration releases much less energy than aerobic respiration.
+
+Breathing is not the same as respiration. Breathing is the movement of air into and out of the lungs, while respiration is a chemical process that happens inside cells.
+
+=== Page 4 ===
+The Water Cycle
+
+The water cycle is the continuous movement of water between the land, the sea and the air. The sun provides the energy that drives the cycle.
+
+Water from oceans, rivers and lakes is heated by the sun and changes into water vapour. This process is called evaporation. Plants also lose water vapour through their leaves in a process called transpiration. As the warm, moist air rises, it cools and the water vapour changes back into tiny droplets of water. This is called condensation, and the droplets form clouds.
+
+When the droplets in clouds join together and become heavy, they fall to the ground as rain. This is called precipitation. Some rainwater flows over the land into streams and rivers as run-off, and some soaks into the ground, a process called infiltration, where it becomes ground water. Eventually the water returns to the sea, and the cycle continues.
+
+The water cycle is important because it supplies fresh water for drinking, farming and the generation of electricity, for example at the Akosombo Dam.
+
+=== Page 5 ===
+Acids, Bases and Indicators
+
+An acid is a substance that produces hydrogen ions when dissolved in water. Acids taste sour. Examples include citric acid in lemons and oranges, ethanoic acid in vinegar, and hydrochloric acid in the stomach. A base is a substance that reacts with an acid to form a salt and water only. Bases that dissolve in water are called alkalis, for example sodium hydroxide. Alkalis feel soapy.
+
+The pH scale measures how acidic or alkaline a solution is. It runs from 0 to 14. A pH below 7 is acidic, a pH of exactly 7 is neutral, and a pH above 7 is alkaline. Pure water has a pH of 7.
+
+Indicators are substances that change colour depending on whether a solution is acidic or alkaline. Litmus turns red in acids and blue in alkalis. Universal indicator shows a range of colours that tell the approximate pH.
+
+When an acid reacts with a base, the reaction is called neutralisation. Neutralisation is used in everyday life: farmers add lime to acidic soil, and people take antacid tablets to relieve indigestion caused by too much stomach acid.
+
+=== Page 6 ===
+Simple Electric Circuits
+
+Electric current is the flow of electric charge. It is measured in amperes (A) using an ammeter, which is connected in series. The push that drives the current round a circuit is the voltage, measured in volts (V) with a voltmeter, which is connected in parallel. A dry cell or battery provides the voltage.
+
+A simple circuit needs a source of energy such as a cell, connecting wires, and a load such as a bulb. A switch is used to open or close the circuit. Current only flows when the circuit is closed, that is, when there is a complete path.
+
+In a series circuit, the components are connected one after the other, so the same current flows through each of them. If one bulb in a series circuit breaks, all the other bulbs go off. In a parallel circuit, the components are connected on separate branches. If one bulb breaks, the others stay on. This is why houses are wired in parallel.
+
+Resistance opposes the flow of current and is measured in ohms. Ohm's law states that voltage equals current multiplied by resistance (V = IR).
+
+=== Page 7 ===
+Soil
+
+Soil is the loose top layer of the Earth's surface in which plants grow. It is formed when rocks are slowly broken down by weathering. Weathering can be physical, for example when rocks crack because of heating by the sun during the day and cooling at night, or chemical, for example when rainwater reacts with minerals in the rock.
+
+Soil is made up of mineral particles, humus, water, air and living organisms. Humus is the dark material formed from decayed plants and animals; it makes the soil fertile and helps it hold water.
+
+There are three main types of soil, based on particle size. Sandy soil has large particles, drains quickly and holds little water. Clay soil has very small particles, holds a lot of water and can become waterlogged. Loamy soil is a mixture of sand, clay and humus. Loamy soil is the best soil for farming because it holds enough water and air and is rich in nutrients.
+
+Soil erosion is the removal of the top soil by wind or running water. It can be reduced by planting cover crops, contour ploughing, and avoiding bush burning.
+
+=== Page 8 ===
+Malaria and Its Control
+
+Malaria is a disease caused by a tiny parasite called Plasmodium. The parasite is passed to humans through the bite of an infected female Anopheles mosquito. The mosquito is called the vector because it carries the parasite from one person to another.
+
+Signs of malaria include high fever, headache, shivering, body pains and vomiting. Malaria can be very dangerous for young children and pregnant women. A person with these signs should go to a health centre to be tested and treated early.
+
+Mosquitoes breed in stagnant water, such as water collected in old tyres, tins and open gutters. Malaria can be controlled by removing breeding places, clearing bushes around the house, sleeping under insecticide-treated mosquito nets, and spraying insecticides. People can also protect themselves by wearing clothes that cover the body in the evening.

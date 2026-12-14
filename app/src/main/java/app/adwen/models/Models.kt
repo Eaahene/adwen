@@ -27,6 +27,8 @@ data class CatalogModel(
     val sizeMb: Int, val kvKbPerToken: Int, val url: String, val license: String,
     val thinking: Boolean, val recommended: Boolean, val notes: String,
     val variants: List<Variant> = emptyList(), val moe: MoeInfo? = null,
+    /** Context window the model was trained for, in tokens (0 = unknown). */
+    val ctxTrain: Int = 0,
 ) {
     val fileName get() = url.substringAfterLast('/').substringBefore('?')
     fun hasFile(name: String) = name == fileName || variants.any { it.fileName == name }
@@ -46,6 +48,7 @@ data class CatalogModel(
                 pick?.quant ?: o.optString("quant"), pick?.sizeMb ?: o.optInt("size_mb"), o.optInt("kv_kb_per_token", 64),
                 pick?.url ?: o.getString("url"), o.optString("license"), o.optBoolean("thinking"),
                 o.optBoolean("recommended"), o.optString("notes"), vs, moe,
+                ctxTrain = o.optInt("ctx")
             )
         }
     }
@@ -230,4 +233,26 @@ class ModelStore(private val context: Context) {
             else -> ""
         }
     }
+}
+
+
+/** "32K", "128K", "8K" */
+fun ctxLabel(tokens: Int): String = when {
+    tokens <= 0 -> "?"
+    tokens >= 1024 -> "${tokens / 1024}K"
+    else -> tokens.toString()
+}
+
+/**
+ * Longest context this phone can hold right now: free RAM after the weights and a safety margin,
+ * divided by the memory each token needs, capped by what the model was trained for.
+ */
+fun maxCtxOnDevice(c: CatalogModel?, fileMb: Int, freeMb: Int, kvKbPerToken: Int): Int {
+    val weights = ramNeededMb(c, fileMb, 0)
+    val spareMb = freeMb - weights
+    if (spareMb <= 0 || kvKbPerToken <= 0) return 0
+    val tokens = (spareMb * 1024L / kvKbPerToken).toInt()
+    val cap = c?.ctxTrain?.takeIf { it > 0 } ?: 32768
+    val steps = listOf(512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)
+    return steps.lastOrNull { it <= tokens && it <= cap } ?: 0
 }

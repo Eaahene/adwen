@@ -11,6 +11,14 @@ import app.adwen.bench.Benchmark
 import app.adwen.bench.QuestionResult
 import app.adwen.bench.ResultsDir
 import app.adwen.chats.ChatStore
+import app.adwen.rag.Book
+import app.adwen.rag.EmbedderSpec
+import app.adwen.rag.Hit
+import app.adwen.rag.Rag
+import app.adwen.rag.RagBench
+import app.adwen.rag.RagRow
+import app.adwen.rag.RagSummary
+import app.adwen.rag.Teacher
 import app.adwen.chats.Conversation
 import app.adwen.chats.SavedMsg
 import app.adwen.voice.Listener
@@ -38,7 +46,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-data class UiMsg(val role: String, val text: String, val stats: ChatStats? = null, val note: String? = null)
+data class UiMsg(val role: String, val text: String, val stats: ChatStats? = null, val note: String? = null,
+                 val sources: List<Hit>? = null)
 
 data class TaskState(val running: Boolean = false, val label: String = "", val progress: Float = 0f,
                      val lines: List<String> = emptyList())
@@ -68,6 +77,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val bench = MutableStateFlow(TaskState())
     val lastBench = MutableStateFlow<BenchSummary?>(null)
     val results = MutableStateFlow(ResultsDir.all(app))
+
+    // ---- Library / teacher mode (RAG) ----
+    val rag = Rag(app)
+    private val ragBench = RagBench(app, rag)
+    val books = MutableStateFlow(rag.library.all())
+    /** The book the student is asking about in Learn (null = general chat). */
+    val activeBook = MutableStateFlow<Book?>(null)
+    val bookTask = MutableStateFlow(TaskState())
+    val ragTest = MutableStateFlow(TaskState())
+    val ragRows = MutableStateFlow<List<RagRow>>(emptyList())
+    val ragRuns = MutableStateFlow(RagSummary.all(app))
+    val embedderDownload = MutableStateFlow<Float?>(null)
+    var embedderId: String
+        get() = settings.getString("embedder", EmbedderSpec.BGE_SMALL.id)!!
+        set(v) { settings.edit().putString("embedder", v).apply() }
+    private var bookJob: Job? = null
     private val profiler = Profiler(app)
     val profile = MutableStateFlow(profiler.saved())
     val profiling = MutableStateFlow<String?>(null)
@@ -121,6 +146,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // reopen the most recent conversation
         conversations.value.firstOrNull()?.let { openChat(it.id) }
+        settings.getString("active_book", null)?.let { id -> activeBook.value = books.value.firstOrNull { it.id == id } }
         lastCrash.value = guard.checkLastRun()
         if (lastCrash.value != null) {
             // Don't reload straight away: the same step could crash again.
@@ -301,9 +327,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         generating.value = true
         val id = currentChat.value ?: System.currentTimeMillis().toString().also { currentChat.value = it }
         genJob = viewModelScope.launch {
-            val memory = if (memoryOn) chatStore.memoryNote(excludeId = id) else null
-            val sys = if (memory != null) systemPrompt + "\n\n" + memory else systemPrompt
-            val chat = listOf(ChatMsg("system", sys)) + history.map { ChatMsg(it.role, it.text) }
+            val book = activeBook.value
+            var sources: List<Hit>? = null
+            var ragNote: String? = null
+            val chat = if (book != null) {
+                // Teacher mode: answer from the book. Search with the question (plus the previous
+                // question, so follow-ups like "explain more" still find the right pages).
+                val prevQ = history.dropLast(1).lastOrNull { it.role == "user" }?.text
+                val query = if (prevQ != null && text.trim().split(' ').size < 6) "$prevQ ${text.trim()}" else text.trim()
+                val (all, ms) = rag.retrieve(book, query)
+                val nCtx = Engine.loaded.value?.config?.nCtx ?: 2048
+                val prior = history.dropLast(1).takeLast(2).map { ChatMsg(it.role, it.text.take(600)) }
+                val fixed = Engine.countTokens(Teacher.system(book.title) + prior.joinToString(" ") { it.content } + text) + 40
+                val (hits, _) = Teacher.fit(all, nCtx, minOf(maxTokens, 400), fixed)
+                sources = hits
+                ragNote = "Searched the book in ${ms} ms · ${hits.size} passages used" +
+                    (if (rag.specFor(book) == null && book.embedderId != null) " · keyword search (the search model for this book isn't available)" else "")
+                Teacher.buildChat(book.title, hits, text.trim(), prior)
+            } else {
+                val memory = if (memoryOn) chatStore.memoryNote(excludeId = id) else null
+                val sys = if (memory != null) systemPrompt + "\n\n" + memory else systemPrompt
+                listOf(ChatMsg("system", sys)) + history.map { ChatMsg(it.role, it.text) }
+            }
             Engine.expertStats(reset = true)
             val sb = StringBuilder()
             var lastPush = 0L
@@ -319,7 +364,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (now - lastPush > 80) {
                     lastPush = now
                     val shown = if (thinking) sb.toString() else stripThinking(sb.toString())
-                    messages.value = history + UiMsg("assistant", shown)
+                    messages.value = history + UiMsg("assistant", shown, sources = sources)
                 }
                 genJob?.isActive != false
             }
@@ -330,9 +375,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 speaker.flush()
             }
             val ex = Engine.expertStats(reset = true)
-            val note = if (ex.optBoolean("moe")) "experts already in RAM ${(ex.optDouble("ram_hit") * 100).toInt()}% · " +
+            val moeNote = if (ex.optBoolean("moe")) "experts already in RAM ${(ex.optDouble("ram_hit") * 100).toInt()}% · " +
                 "predicted ${(ex.optDouble("prediction_hit") * 100).toInt()}%" else null
-            messages.value = history + UiMsg("assistant", final.ifEmpty { st.error ?: "(no answer)" }, st, note)
+            val note = listOfNotNull(ragNote, moeNote).joinToString(" · ").ifEmpty { null }
+            messages.value = history + UiMsg("assistant", final.ifEmpty { st.error ?: "(no answer)" }, st, note, sources)
             generating.value = false
             saveChat(id)
         }
@@ -369,6 +415,72 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         newChat()
         viewModelScope.launch { Engine.clearCache() }
         message.value = "All conversations and the chat cache were deleted"
+    }
+
+    // ---- Library ----
+    fun selectBook(b: Book?) {
+        if (activeBook.value?.id != b?.id) newChat()
+        activeBook.value = b
+        settings.edit().putString("active_book", b?.id).apply()
+    }
+
+    fun downloadEmbedder(spec: EmbedderSpec) {
+        if (embedderDownload.value != null) return
+        viewModelScope.launch {
+            embedderDownload.value = 0f
+            try { rag.download(spec) { embedderDownload.value = it } ; message.value = "${spec.name} is ready" }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message.value = "Could not download ${spec.name}: ${e.message}" }
+            embedderDownload.value = null
+        }
+    }
+
+    fun importBook(uri: Uri) {
+        val spec = EmbedderSpec.byId(embedderId)
+        bookJob?.cancel()
+        bookJob = viewModelScope.launch {
+            bookTask.value = TaskState(true, "Opening the book", 0f)
+            try {
+                val b = rag.import(uri, spec) { p -> bookTask.value = TaskState(true, p.label, p.fraction) }
+                books.value = rag.library.all()
+                bookTask.value = TaskState(false, "Added \"${b.title}\": ${b.pages} pages, ${b.chunks.size} passages", 1f)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                bookTask.value = TaskState(false, "Stopped", 0f); throw e
+            } catch (e: Exception) {
+                bookTask.value = TaskState(false, "Could not add the book: ${e.message}", 0f)
+            } catch (e: OutOfMemoryError) {
+                bookTask.value = TaskState(false, "The file is too big for this phone's memory", 0f)
+            }
+        }
+    }
+
+    fun stopBookTask() { bookJob?.cancel() }
+
+    fun deleteBook(b: Book) {
+        rag.delete(b)
+        if (activeBook.value?.id == b.id) selectBook(null)
+        books.value = rag.library.all()
+    }
+
+    fun runRagTest(spec: EmbedderSpec) {
+        taskJob?.cancel()
+        taskJob = viewModelScope.launch {
+            ragRows.value = emptyList()
+            ragTest.value = TaskState(true, "Starting", 0f)
+            try {
+                val sum = ragBench.run(spec) { label, p, row ->
+                    if (row != null && ragRows.value.lastOrNull() !== row) ragRows.value = ragRows.value + row
+                    ragTest.value = TaskState(true, label, p)
+                }
+                ragRuns.value = RagSummary.all(ctx)
+                ragTest.value = TaskState(false, "Finished in ${"%.1f".format(sum.minutes)} min", 1f)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                ragTest.value = TaskState(false, "Stopped", 0f); throw e
+            } catch (e: Exception) {
+                ragTest.value = TaskState(false, "Test failed: ${e.message}", 0f)
+            }
+            results.value = ResultsDir.all(ctx)
+        }
     }
 
     override fun onCleared() { speaker.shutdown(); listener.stop() }

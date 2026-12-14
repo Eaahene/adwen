@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "updated": "2026-12-09",
   "models": [
     {
@@ -20,7 +20,8 @@
           "url": "https://huggingface.co/unsloth/gemma-3-270m-it-qat-GGUF/resolve/main/gemma-3-270m-it-qat-Q4_K_M.gguf",
           "size_mb": 253
         }
-      ]
+      ],
+      "ctx": 32768
     },
     {
       "id": "smollm2-360m-instruct-q8",
@@ -45,7 +46,8 @@
           "url": "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_0.gguf",
           "size_mb": 229
         }
-      ]
+      ],
+      "ctx": 8192
     },
     {
       "id": "qwen3-0.6b-q4km",
@@ -71,7 +73,8 @@
           "url": "https://huggingface.co/bartowski/Qwen_Qwen3-0.6B-GGUF/resolve/main/Qwen_Qwen3-0.6B-Q4_0.gguf",
           "size_mb": 470
         }
-      ]
+      ],
+      "ctx": 32768
     },
     {
       "id": "qwen3.5-0.8b-q4km",
@@ -97,7 +100,8 @@
           "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_0.gguf",
           "size_mb": 507
         }
-      ]
+      ],
+      "ctx": 262144
     },
     {
       "id": "gemma-3-1b-it-q4km",
@@ -117,7 +121,8 @@
           "url": "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
           "size_mb": 806
         }
-      ]
+      ],
+      "ctx": 32768
     },
     {
       "id": "llama-3.2-1b-instruct-q4km",
@@ -142,7 +147,8 @@
           "url": "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_0.gguf",
           "size_mb": 773
         }
-      ]
+      ],
+      "ctx": 131072
     },
     {
       "id": "qwen3.5-2b-q4km",
@@ -167,7 +173,8 @@
           "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_0.gguf",
           "size_mb": 1220
         }
-      ]
+      ],
+      "ctx": 262144
     },
     {
       "id": "granite-3.1-1b-a400m",
@@ -199,7 +206,8 @@
       ],
       "quant": "Q4_0",
       "url": "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_0.gguf",
-      "size_mb": 771
+      "size_mb": 771,
+      "ctx": 131072
     },
     {
       "id": "granite-3.1-3b-a800m",
@@ -231,7 +239,8 @@
       ],
       "quant": "Q4_0",
       "url": "https://huggingface.co/bartowski/granite-3.1-3b-a800m-instruct-GGUF/resolve/main/granite-3.1-3b-a800m-instruct-Q4_0.gguf",
-      "size_mb": 1890
+      "size_mb": 1890,
+      "ctx": 131072
     },
     {
       "id": "olmoe-1b-7b-0125",
@@ -263,7 +272,8 @@
       ],
       "quant": "Q4_0",
       "url": "https://huggingface.co/allenai/OLMoE-1B-7B-0125-Instruct-GGUF/resolve/main/OLMoE-1B-7B-0125-Instruct-Q4_0.gguf",
-      "size_mb": 3930
+      "size_mb": 3930,
+      "ctx": 4096
     }
   ]
 }

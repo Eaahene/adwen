@@ -47,6 +47,8 @@ import app.adwen.engine.Engine
 import app.adwen.models.CatalogModel
 import app.adwen.models.LocalModel
 import app.adwen.models.ramNeededMb
+import app.adwen.models.ctxLabel
+import app.adwen.models.maxCtxOnDevice
 
 @Composable
 fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
@@ -68,36 +70,25 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
 
     LazyColumn(modifier.padding(horizontal = 16.dp)) {
         item {
-            Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Adwen", style = MaterialTheme.typography.headlineMedium)
-                    Text("Private AI that runs on your phone, offline.",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            HeroCard {
+            ScreenHeader("Models", "AI models that run on this phone, offline")
+            InfoCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.PhoneAndroid, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                    Text(Device.socName(), color = Color.White, style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(start = 8.dp).weight(1f), maxLines = 1)
+                    Icon(Icons.Filled.PhoneAndroid, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Text("This phone", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp))
                 }
-                Text(Device.clusterSummary(), color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(14.dp))
-                Row {
-                    StatTile("free RAM of ${mb(vm.totalRam)}", mb(free), Modifier.weight(1f), onHero = true)
-                    StatTile("memory speed", profile?.let { "%.1f GB/s".format(it.ramBwGbs) } ?: "–", Modifier.weight(1f), onHero = true)
-                    StatTile("storage read", profile?.let { "%.0f MB/s".format(it.seqReadMbs) } ?: "–", Modifier.weight(1f), onHero = true)
-                }
-                profile?.decodeBwMbs?.let {
-                    Text("Calibrated on a real model: ${"%.0f".format(it)} MB/s of weights",
-                        color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(top = 10.dp))
-                }
+                Text(Device.socName(), style = MaterialTheme.typography.titleLarge, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+                Text(Device.clusterSummary(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                KeyValue("Free memory (RAM)", "${mb(free)} of ${mb(vm.totalRam)}")
+                KeyValue("Memory speed", profile?.let { "%.1f GB/s".format(it.ramBwGbs) } ?: "not measured")
+                KeyValue("Storage read speed", profile?.let { "%.0f MB/s".format(it.seqReadMbs) } ?: "not measured")
+                profile?.decodeBwMbs?.let { KeyValue("Measured on a real model", "%.0f MB/s".format(it)) }
                 if (profiling != null) {
-                    Text(profiling!!, color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
-                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp), color = Brand.Gold, trackColor = Color.White.copy(alpha = 0.25f))
+                    Text(profiling!!, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp), color = MaterialTheme.colorScheme.secondary)
                 } else TextButton(onClick = { vm.runProfile() }, modifier = Modifier.padding(top = 4.dp)) {
-                    Text(if (profile == null) "Measure this device" else "Measure again", color = Brand.GoldLight)
+                    Text(if (profile == null) "Measure this phone" else "Measure again")
                 }
             }
             if (free < 900) Text("Tip: close other apps or restart the phone to free RAM for bigger models.",
@@ -132,6 +123,14 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
                     if (m.isMoe) Chip("MoE")
                     if (t != null) Chip("${"%.1f".format(t.tgTps)} tok/s tuned")
                 }
+                val trained = (if (isLoaded) loaded?.info?.optInt("n_ctx_train") else null)?.takeIf { it > 0 } ?: m.catalog?.ctxTrain ?: 0
+                val using = if (isLoaded) loaded?.config?.nCtx else t?.config?.nCtx
+                val fits = maxCtxOnDevice(m.catalog, m.sizeMb, free + (if (isLoaded) m.sizeMb else 0), m.catalog?.kvKbPerToken ?: 64)
+                Text("Context window: trained for ${ctxLabel(trained)} tokens" +
+                    (using?.let { " · using ${ctxLabel(it)} on this phone" } ?: "") +
+                    (if (fits > 0) " · up to ${ctxLabel(fits)} fits in free RAM" else ""),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp))
                 val need = ramNeededMb(m.catalog, m.sizeMb, 512)
                 if (!isLoaded && need > free) Text("Needs ~${mb(need)} free RAM, you have ${mb(free)}. It may be very slow.",
                     color = WarnAmber, style = MaterialTheme.typography.bodySmall)
@@ -186,7 +185,7 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
                 else -> "Too big for this device" to BadRed
             }
             InfoCard {
-                if (c.id == best) Badge("★  Best for this device", OkGreen)
+                if (c.id == best) Badge("Best for this phone", OkGreen)
                 else if (c.recommended) Badge("Recommended", MaterialTheme.colorScheme.primary)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = if (c.id == best || c.recommended) 8.dp else 0.dp)) {
                     ModelAvatar(c.name)
@@ -197,6 +196,7 @@ fun ModelsScreen(vm: AppViewModel, modifier: Modifier, goChat: () -> Unit) {
                 }
                 FactRow(Modifier.padding(top = 10.dp)) {
                     Chip(c.params); Chip(c.quant); Chip(mb(c.sizeMb))
+                    if (c.ctxTrain > 0) Chip("context ${ctxLabel(c.ctxTrain)}")
                     if (c.moe != null) Chip("MoE")
                 }
                 if (pred.mode != RunMode.TOO_BIG) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {

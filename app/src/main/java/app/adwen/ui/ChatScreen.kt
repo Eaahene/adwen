@@ -5,36 +5,26 @@ import android.content.pm.PackageManager
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -43,22 +33,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,32 +78,45 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import app.adwen.AppViewModel
 import app.adwen.engine.Engine
+import app.adwen.rag.Hit
 
-private val SUGGESTIONS = listOf(
+private val GENERAL = listOf(
     "Explain photosynthesis step by step",
     "Solve 2x + 5 = 17 and show the working",
     "What is the difference between a noun and a pronoun?",
     "Give three causes of the Yaa Asantewaa war",
 )
 
+private val BOOK = listOf(
+    "Summarise the main ideas of this book",
+    "Explain the first topic in simple words",
+    "Give me 3 practice questions from the book",
+)
+
 @Composable
-fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
+fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit, goLibrary: () -> Unit = {}) {
     val loaded by Engine.loaded.collectAsState()
     val busy by Engine.busy.collectAsState()
     val msgs by vm.messages.collectAsState()
     val generating by vm.generating.collectAsState()
     val tune by vm.tune.collectAsState()
+    val books by vm.books.collectAsState()
+    val book by vm.activeBook.collectAsState()
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var bookMenu by remember { mutableStateOf(false) }
+    var openSource by remember { mutableStateOf<Hit?>(null) }
     val speakOn by vm.speakOn.collectAsState()
     val speaking by vm.speaker.speaking.collectAsState()
     val listening by vm.listener.listening.collectAsState()
@@ -131,35 +146,35 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
     val ready = loaded != null && busy == null && !tune.running
 
     Column(modifier.fillMaxSize().imePadding()) {
-        // Header
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
+        // Header: what we're asking about + tools
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 14.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (loaded != null) ModelAvatar(loaded!!.name, 38) else
-                Box(Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                }
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(loaded?.name ?: "Chat", style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(when {
-                        tune.running || busy != null -> WarnAmber
-                        loaded != null -> OkGreen
-                        else -> MaterialTheme.colorScheme.outline
-                    }))
-                    Text(when {
-                        tune.running -> tune.label
-                        busy != null -> busy!!
-                        loaded != null -> "Offline · ${loaded!!.config.describe()}"
-                        else -> "No model loaded"
-                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, modifier = Modifier.padding(start = 6.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Learn", style = MaterialTheme.typography.headlineMedium)
+                Box {
+                    Row(Modifier.clip(RoundedCornerShape(4.dp)).clickable { bookMenu = true }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (book != null) "From the book: ${book!!.title}" else "General questions",
+                            style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                            color = if (book != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (book != null) FontWeight.SemiBold else FontWeight.Normal)
+                        Icon(Icons.Filled.ArrowDropDown, "Choose a book", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(bookMenu, { bookMenu = false }) {
+                        DropdownMenuItem(text = { Text("General questions (no book)") }, onClick = { vm.selectBook(null); bookMenu = false })
+                        books.forEach { b ->
+                            DropdownMenuItem(text = { Text(b.title, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
+                                onClick = { vm.selectBook(b); bookMenu = false })
+                        }
+                        DropdownMenuItem(text = { Text("Add a book…") }, onClick = { bookMenu = false; goLibrary() })
+                    }
                 }
             }
             IconButton(modifier = Modifier.size(40.dp), onClick = { vm.setSpeak(!speakOn) }) {
                 Icon(if (speakOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                     if (speakOn) "Stop reading answers aloud" else "Read answers aloud",
-                    tint = if (speakOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    tint = if (speakOn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(modifier = Modifier.size(40.dp), onClick = { showHistory = true }) { Icon(Icons.Filled.History, "Past conversations") }
             if (msgs.isNotEmpty() && !generating) {
@@ -167,80 +182,99 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
             }
             IconButton(modifier = Modifier.size(40.dp), onClick = { showSettings = true }) { Icon(Icons.Filled.Tune, "Chat settings") }
         }
-        if (tune.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(when {
+            tune.running -> tune.label
+            busy != null && !generating -> busy!!
+            loaded != null -> "${loaded!!.name} · offline"
+            else -> "No model loaded"
+        }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, modifier = Modifier.padding(start = 20.dp, bottom = 8.dp))
+        if (tune.running) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondary)
         else HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 loaded == null && !tune.running -> EmptyState(
                     Icons.Filled.Inventory2, "No model loaded",
-                    "Download a model that fits your phone, then tap Load. Everything runs offline.",
+                    "Download a model that suits your phone, then tap Load. Everything runs on the phone, with no internet.",
                     Modifier.align(Alignment.Center),
                 ) { Button(onClick = goModels) { Text("Go to Models") } }
 
                 msgs.isEmpty() -> Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text("What would you like to learn?", style = MaterialTheme.typography.headlineSmall)
-                    Text("Try one of these, or type your own question.", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
-                    SUGGESTIONS.forEach { s ->
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                .clip(MaterialTheme.shapes.medium)
-                                .clickable(enabled = ready) { vm.send(s) },
-                        ) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                Text(s, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 10.dp))
-                            }
+                    MarginNote {
+                        Text(if (book != null) "Ask about ${book!!.title}" else "What are we studying today?",
+                            style = MaterialTheme.typography.headlineSmall)
+                        Text(if (book != null) "Answers come only from this book, explained step by step, with page numbers."
+                            else "Ask any question. For answers from your own textbook, choose a book above.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp))
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    (if (book != null) BOOK else GENERAL).forEachIndexed { i, s ->
+                        Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(enabled = ready) { vm.send(s) }
+                            .padding(vertical = 12.dp, horizontal = 4.dp), verticalAlignment = Alignment.Top) {
+                            Text("${i + 1}.", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.widthIn(min = 22.dp))
+                            Text(s, style = MaterialTheme.typography.bodyLarge)
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
 
-                else -> LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                else -> LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     itemsIndexed(msgs) { i, m ->
                         val mine = m.role == "user"
-                        Row(Modifier.fillMaxWidth().padding(top = if (i == 0) 12.dp else 0.dp,
-                            bottom = if (i == msgs.lastIndex) 12.dp else 0.dp),
-                            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+                        Column(Modifier.fillMaxWidth().padding(top = if (i == 0) 14.dp else 0.dp,
+                            bottom = if (i == msgs.lastIndex) 14.dp else 0.dp)) {
                             if (mine) {
-                                Box(Modifier.widthIn(max = 300.dp)
-                                    .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    SelectionContainer { Text(m.text, color = MaterialTheme.colorScheme.onPrimary,
-                                        style = MaterialTheme.typography.bodyLarge) }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    Box(Modifier.widthIn(max = 300.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                        SelectionContainer { Text(m.text, style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer) }
+                                    }
                                 }
                             } else {
-                                Column(Modifier.widthIn(max = 340.dp)
-                                    .clip(RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    val waiting = m.text.isEmpty() && generating && i == msgs.lastIndex
+                                val waiting = m.text.isEmpty() && generating && i == msgs.lastIndex
+                                MarginNote {
+                                    Text(if (book != null || m.sources != null) "Teacher" else "Answer",
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary,
+                                        fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.height(4.dp))
                                     SelectionContainer {
-                                        Text(if (waiting) AnnotatedString("Thinking…") else markdown(m.text),
+                                        Text(if (waiting) AnnotatedString(if (m.sources != null || book != null) "Reading the book…" else "Thinking…")
+                                            else markdown(m.text),
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = if (waiting) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                                     }
-                                    m.stats?.let { s ->
-                                        Spacer(Modifier.height(6.dp))
-                                        FactRow {
-                                            Chip("${"%.1f".format(s.decodeTps)} tok/s")
-                                            Chip("${s.genTokens} tokens")
-                                            Chip("first word ${"%.1f".format(s.ttftMs / 1000)} s")
+                                    m.sources?.takeIf { it.isNotEmpty() && !waiting }?.let { src ->
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("From the book", style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        FactRow(Modifier.padding(top = 4.dp)) {
+                                            src.distinctBy { it.chunk.index }.take(5).forEach { h ->
+                                                Text("p. ${h.chunk.page}", style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
+                                                        .clip(RoundedCornerShape(4.dp)).clickable { openSource = h }
+                                                        .padding(horizontal = 8.dp, vertical = 3.dp))
+                                            }
                                         }
-                                        if (s.droppedMessages > 0) Text("Older messages were dropped to fit memory.",
+                                    }
+                                    m.stats?.let { s ->
+                                        Text("${"%.1f".format(s.decodeTps)} tokens/s · first word after ${"%.1f".format(s.ttftMs / 1000)} s" +
+                                            (if (s.droppedMessages > 0) " · older messages dropped to fit memory" else ""),
                                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(top = 4.dp))
+                                            modifier = Modifier.padding(top = 8.dp))
                                     }
                                     m.note?.let { Text(it, style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp)) }
                                     if (!waiting && !(generating && i == msgs.lastIndex)) {
                                         TextButton(onClick = { if (speaking) vm.speaker.stop() else vm.speaker.speakAll(m.text) },
                                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
@@ -257,44 +291,47 @@ fun ChatScreen(vm: AppViewModel, modifier: Modifier, goModels: () -> Unit) {
         }
 
         // Input
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.Bottom) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.Bottom) {
             TextField(
                 input, { input = it }, Modifier.weight(1f),
-                placeholder = { Text(when { loaded == null -> "Load a model first"; listening -> "Listening…"; else -> "Ask anything…" }) },
+                placeholder = { Text(when { loaded == null -> "Load a model first"; listening -> "Listening…"
+                    book != null -> "Ask about the book…"; else -> "Ask a question…" }) },
                 enabled = loaded != null,
                 maxLines = 5,
-                shape = RoundedCornerShape(26.dp),
+                textStyle = MaterialTheme.typography.bodyLarge,
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
                     disabledIndicatorColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
                 ),
             )
-            Spacer(Modifier.size(6.dp))
-            Box(Modifier.size(52.dp).clip(CircleShape)
-                .background(if (listening) BadRed.copy(alpha = 0.15f + 0.5f * micLevel) else MaterialTheme.colorScheme.surface)
-                .clickable(enabled = loaded != null && !generating) { mic() }, contentAlignment = Alignment.Center) {
+            IconButton(enabled = loaded != null && !generating, onClick = { mic() },
+                modifier = Modifier.size(48.dp).clip(CircleShape)
+                    .background(if (listening) BadRed.copy(alpha = 0.12f + 0.4f * micLevel) else Color.Transparent)) {
                 Icon(if (listening) Icons.Filled.MicOff else Icons.Filled.Mic, if (listening) "Stop listening" else "Speak your question",
-                    tint = if (listening) BadRed else MaterialTheme.colorScheme.primary)
+                    tint = if (listening) BadRed else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(Modifier.size(6.dp))
             val canSend = ready && input.isNotBlank()
-            val bg = when {
-                generating -> BadRed
-                canSend -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.surfaceVariant
-            }
-            Box(Modifier.size(52.dp).clip(CircleShape).background(bg)
-                .clickable(enabled = generating || canSend) {
-                    if (generating) vm.stopGenerating() else { vm.send(input); input = "" }
-                }, contentAlignment = Alignment.Center) {
-                Icon(if (generating) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
-                    if (generating) "Stop" else "Send",
-                    tint = if (generating || canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(enabled = generating || canSend,
+                onClick = { if (generating) vm.stopGenerating() else { vm.send(input); input = "" } },
+                modifier = Modifier.size(48.dp).clip(CircleShape)
+                    .background(when { generating -> BadRed; canSend -> MaterialTheme.colorScheme.primary; else -> Color.Transparent })) {
+                Icon(if (generating) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send, if (generating) "Stop" else "Send",
+                    tint = if (generating || canSend) MaterialTheme.colorScheme.onPrimary.let { if (generating) Color.White else it }
+                        else MaterialTheme.colorScheme.outline)
             }
         }
+    }
+
+    openSource?.let { h ->
+        AlertDialog(onDismissRequest = { openSource = null },
+            title = { Text("Page ${h.chunk.page}" + (if (h.chunk.heading.isNotBlank()) " · ${h.chunk.heading}" else "")) },
+            text = { Text(h.chunk.text, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { openSource = null }) { Text("Close") } })
     }
 
     if (showHistory) HistorySheet(vm, onClose = { showHistory = false })

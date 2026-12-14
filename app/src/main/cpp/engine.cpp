@@ -74,6 +74,26 @@ struct Engine {
 };
 
 Engine g;
+
+// Embedding model for the book search (RAG). Either a small dedicated embedding
+// model (own llama_model) or the loaded chat model itself ("self" mode).
+struct Embedder {
+    llama_model *model = nullptr;   // owned only when !self
+    llama_context *ctx = nullptr;
+    bool self = false;
+    int n_embd = 0;
+    int n_ctx = 0;
+    std::string desc;
+};
+Embedder g_emb;
+
+void free_embedder() {
+    if (g_emb.ctx) { llama_free(g_emb.ctx); g_emb.ctx = nullptr; }
+    if (g_emb.model && !g_emb.self) llama_model_free(g_emb.model);
+    g_emb.model = nullptr;
+    g_emb.self = false;
+    g_emb.n_embd = 0;
+}
 std::atomic<bool> g_cancel{false};
 std::string g_last_log_error;   // last error line from llama.cpp, shown to the user on failures
 
@@ -569,6 +589,7 @@ JNIEXPORT jboolean JNICALL JNI_FN(loadModel)(JNIEnv *env, jclass, jstring jpath,
     set_phase("loading model (mmap=%d, repack=%d)", (int) use_mmap, (int) repack);
     free_context();
     g.tmpls.reset();
+    if (g_emb.self) free_embedder();
     if (g.model) { llama_model_free(g.model); g.model = nullptr; }
     std::string path = jstr(env, jpath);
     if (ggml_backend_dev_count() == 0) {
@@ -687,7 +708,97 @@ JNIEXPORT void JNICALL JNI_FN(unload)(JNIEnv *, jclass) {
     std::lock_guard<std::mutex> lk(g.mu);
     free_context();
     g.tmpls.reset();
+    if (g_emb.self) free_embedder();
     if (g.model) { llama_model_free(g.model); g.model = nullptr; }
+}
+
+// path empty = use the loaded chat model (mean pooling). Returns false + lastError on failure.
+JNIEXPORT jboolean JNICALL JNI_FN(embedLoad)(JNIEnv *env, jclass, jstring jpath, jint n_threads) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    set_phase("loading embedding model");
+    free_embedder();
+    std::string path = jstr(env, jpath);
+    if (path.empty()) {
+        if (!g.model) { g.last_error = "Load a chat model first"; return JNI_FALSE; }
+        g_emb.model = g.model;
+        g_emb.self = true;
+    } else {
+        auto mp = llama_model_default_params();
+        g_last_log_error.clear();
+        g_emb.model = llama_model_load_from_file(path.c_str(), mp);
+        if (!g_emb.model) {
+            g.last_error = "Could not load the embedding model" + (g_last_log_error.empty() ? std::string() : ": " + g_last_log_error);
+            return JNI_FALSE;
+        }
+    }
+    auto cp = llama_context_default_params();
+    int train = llama_model_n_ctx_train(g_emb.model);
+    cp.n_ctx = std::min(512, train > 0 ? train : 512);
+    cp.n_batch = cp.n_ctx;
+    cp.n_ubatch = cp.n_ctx;
+    cp.n_seq_max = 1;
+    cp.embeddings = true;
+    cp.pooling_type = g_emb.self ? LLAMA_POOLING_TYPE_MEAN : LLAMA_POOLING_TYPE_UNSPECIFIED;
+    int nt = std::max(1, std::min(4, (int) n_threads));
+    cp.n_threads = nt;
+    cp.n_threads_batch = nt;
+    g_emb.ctx = llama_init_from_model(g_emb.model, cp);
+    if (!g_emb.ctx) { g.last_error = "Could not create the embedding context"; free_embedder(); return JNI_FALSE; }
+    if (llama_pooling_type(g_emb.ctx) == LLAMA_POOLING_TYPE_NONE) {
+        g.last_error = "This model has no pooling; it cannot make sentence embeddings";
+        free_embedder();
+        return JNI_FALSE;
+    }
+    g_emb.n_embd = llama_model_n_embd_out(g_emb.model);
+    g_emb.n_ctx = (int) llama_n_ctx(g_emb.ctx);
+    char buf[256];
+    llama_model_desc(g_emb.model, buf, sizeof buf);
+    g_emb.desc = buf;
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL JNI_FN(embedUnload)(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    free_embedder();
+}
+
+JNIEXPORT jint JNICALL JNI_FN(embedDim)(JNIEnv *, jclass) { return g_emb.n_embd; }
+
+// One text -> L2-normalised vector (null on failure). Long texts are cut to the context.
+JNIEXPORT jfloatArray JNICALL JNI_FN(embed)(JNIEnv *env, jclass, jstring jtext) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (!g_emb.ctx) return nullptr;
+    set_phase("embedding text");
+    std::string text = jstr(env, jtext);
+    std::vector<llama_token> toks = common_tokenize(g_emb.ctx, text, true, true);
+    if ((int) toks.size() > g_emb.n_ctx) {
+        // keep the final special token (e.g. [SEP]) of encoder models
+        llama_token last = toks.back();
+        toks.resize(g_emb.n_ctx);
+        if (!g_emb.self) toks.back() = last;
+    }
+    if (toks.empty()) return nullptr;
+    llama_memory_clear(llama_get_memory(g_emb.ctx), true);
+    common_batch batch(g_emb.ctx);
+    for (size_t i = 0; i < toks.size(); i++) batch.add(toks[i], (llama_pos) i, 0, true);
+    if (llama_process(g_emb.ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) < 0) return nullptr;
+    const float *e = llama_get_embeddings_seq(g_emb.ctx, 0);
+    if (!e) return nullptr;
+    std::vector<float> out(g_emb.n_embd);
+    common_embd_normalize(e, out.data(), g_emb.n_embd, 2);
+    jfloatArray arr = env->NewFloatArray(g_emb.n_embd);
+    env->SetFloatArrayRegion(arr, 0, g_emb.n_embd, out.data());
+    return arr;
+}
+
+// Count tokens with the chat model's tokenizer (to fit book passages in the context).
+JNIEXPORT jint JNICALL JNI_FN(countTokens)(JNIEnv *env, jclass, jstring jtext) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (!g.model) return -1;
+    std::string text = jstr(env, jtext);
+    const llama_vocab *vocab = llama_model_get_vocab(g.model);
+    int n = -llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), nullptr, 0, false, true);
+    return n;
 }
 
 JNIEXPORT void JNICALL JNI_FN(clearCache)(JNIEnv *, jclass) {
