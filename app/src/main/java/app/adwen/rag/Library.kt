@@ -243,7 +243,7 @@ class Bm25(chunks: List<Chunk>) {
  * Books in the app's private storage, one folder each:
  * meta.json (small, read at start), chunks.json (the text, read when opened),
  * vectors.bin (float32 vectors, appended as they are made, so indexing can resume).
- * A ".adwenbook" pack is the same three files in a zip, to copy a ready book to other tablets.
+ * A ".locai" pack is the same three files in a zip, to copy a ready book to other tablets.
  */
 class Library(context: Context) {
     private val root = File(context.filesDir, "library").apply { mkdirs() }
@@ -359,7 +359,7 @@ class Library(context: Context) {
             return i
         } catch (e: Exception) {
             d.deleteRecursively()
-            throw IllegalStateException("This is not a valid Adwen book pack")
+            throw IllegalStateException("This is not a valid LocAi book pack")
         }
     }
 }
@@ -401,9 +401,9 @@ class BookIndex(val book: Book, private val vectors: Array<FloatArray>?) {
 }
 
 object TextExtractName {
-    /** A ready-made book pack (.adwenbook) rather than a document to read. */
+    /** A ready-made book pack (.locai; older .adwenbook packs still work) rather than a document to read. */
     fun isPack(ctx: Context, uri: Uri): Boolean {
         val n = TextExtract.displayName(ctx, uri).lowercase()
-        return n.endsWith(".adwenbook") || n.endsWith(".zip")
+        return n.endsWith(".locai") || n.endsWith(".adwenbook") || n.endsWith(".zip")
     }
 }

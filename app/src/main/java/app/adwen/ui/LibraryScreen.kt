@@ -68,7 +68,7 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             InfoCard {
                 Text("Add a book", style = MaterialTheme.typography.titleLarge)
-                Text("A PDF with real text (not scanned photos), a .txt file, or a ready-made .adwenbook pack shared from another " +
+                Text("A PDF with real text (not scanned photos), a .txt file, or a ready-made .locai book pack shared from another " +
                     "phone. You can ask questions as soon as it is added; AI search is prepared in the background.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
@@ -141,7 +141,7 @@ fun LibraryScreen(vm: AppViewModel, modifier: Modifier, goLearn: () -> Unit) {
                         "you can use other apps.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     LinearProgressIndicator(progress = { prog.first.toFloat() / prog.second.coerceAtLeast(1) },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), color = MaterialTheme.colorScheme.secondary)
-                    TextButton(onClick = { vm.stopEmbedding() }) { Text("Pause (continues next time you open Adwen)") }
+                    TextButton(onClick = { vm.stopEmbedding() }) { Text("Pause (continues next time you open LocAi)") }
                 } else if (b.pending != null) {
                     Text("AI search was paused at ${b.embedded} of ${b.passages} passages.", style = MaterialTheme.typography.bodySmall,
                         color = WarnAmber, modifier = Modifier.padding(top = 8.dp))

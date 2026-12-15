@@ -141,7 +141,7 @@ object Report {
         val facts = listOf(
             "Device" to name, "Chip" to dev.optString("soc"), "Android" to dev.optString("ro.build.version.release"),
             "RAM total / free at start (MB)" to "${dev.opt("MemTotal_mb")} / ${dev.opt("MemAvailable_mb")}",
-            "CPU" to dev.optString("cpu_clusters"), "Engine" to "Adwen app (llama.cpp)",
+            "CPU" to dev.optString("cpu_clusters"), "Engine" to "LocAi app (llama.cpp)",
             "Run" to r.dir.name,
         )
         val sb = StringBuilder()

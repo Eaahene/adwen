@@ -68,7 +68,7 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier, header: Boolean = true) {
             if (header) ScreenHeader("Tune & test", "Find the fastest settings and measure this phone")
             crash?.let { c ->
                 InfoCard {
-                    Badge("Adwen closed unexpectedly", BadRed)
+                    Badge("LocAi closed unexpectedly", BadRed)
                     val what = when (c.step) {
                         "threads" -> "while testing ${c.threads} threads on ${c.model}. Tuning will now skip ${c.threads} or more threads for this model. Tap Tune & load again."
                         "batch" -> "while testing batch size ${c.batch} on ${c.model}. That size will be skipped. Tap Tune & load again."
@@ -87,7 +87,7 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier, header: Boolean = true) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                         c.details?.let { d ->
                             Button(onClick = {
-                                val text = "Adwen crash report\nDevice: ${app.adwen.device.Device.socName()} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n" +
+                                val text = "LocAi crash report\nDevice: ${app.adwen.device.Device.socName()} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n" +
                                     "Model: ${c.model} · step: ${c.step} · threads: ${c.threads}\n\n$d"
                                 ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                                     .putExtra(Intent.EXTRA_TEXT, text), "Share crash details"))
@@ -153,7 +153,7 @@ fun TuneScreen(vm: AppViewModel, modifier: Modifier, header: Boolean = true) {
             if (model.isMoe) InfoCard {
                 Text("Expert streaming test", style = MaterialTheme.typography.titleMedium)
                 Text("This is a mixture-of-experts model: only some experts are used per word, and the ones not in RAM " +
-                    "are read from storage. Adwen predicts which experts come next and reads them early. This test " +
+                    "are read from storage. LocAi predicts which experts come next and reads them early. This test " +
                     "answers 4 questions with prediction on and then off, and shows what it gains on this phone.",
                     style = MaterialTheme.typography.bodySmall)
                 Button(enabled = !running, onClick = { vm.runStreamingTest(model) }, modifier = Modifier.padding(top = 8.dp)) {

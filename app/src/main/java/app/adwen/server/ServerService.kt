@@ -44,11 +44,11 @@ class ServerService : Service() {
                        else listOf("http://127.0.0.1:$port/v1")
             _state.value = ServerState(true, port, lan, urls, null, _state.value.log)
             wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "adwen:server").apply { acquire(12 * 60 * 60 * 1000L) }
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "locai:server").apply { acquire(12 * 60 * 60 * 1000L) }
             if (lan) {
                 @Suppress("DEPRECATION")
                 wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
-                    .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "adwen:server").apply { acquire() }
+                    .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "locai:server").apply { acquire() }
             }
             addLog("Server started on port $port${if (lan) " (Wi-Fi)" else ""}")
         } catch (e: Exception) {
@@ -75,7 +75,7 @@ class ServerService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, ServerService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
-        val n = b.setContentTitle("Adwen server running")
+        val n = b.setContentTitle("LocAi server running")
             .setContentText("OpenAI-compatible API on port $port")
             .setSmallIcon(R.drawable.ic_stat)
             .setContentIntent(open)

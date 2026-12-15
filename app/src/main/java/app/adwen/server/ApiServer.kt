@@ -42,7 +42,7 @@ class ApiServer(private val port: Int, private val lan: Boolean, private val api
                 val s = try { ss.accept() } catch (_: SocketException) { break }
                 pool.execute { handle(s) }
             }
-        }, "adwen-http").start()
+        }, "locai-http").start()
     }
 
     fun stop() {
@@ -143,7 +143,7 @@ class ApiServer(private val port: Int, private val lan: Boolean, private val api
     }
 
     private fun chat(out: OutputStream, body: JSONObject, legacy: Boolean) {
-        val model = Engine.loaded.value ?: return err(out, 503, "No model loaded. Open the Adwen app and load a model.")
+        val model = Engine.loaded.value ?: return err(out, 503, "No model loaded. Open the LocAi app and load a model.")
         val msgs = if (legacy) listOf(ChatMsg("user", body.optString("prompt")))
         else {
             val arr = body.optJSONArray("messages") ?: return err(out, 400, "messages is required")

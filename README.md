@@ -1,7 +1,7 @@
-# Adwen
+# LocAi
 
 Run small AI models on an Android phone or tablet, fully offline.
-Adwen downloads quantized GGUF models, auto-tunes llama.cpp for the device it
+LocAi downloads quantized GGUF models, auto-tunes llama.cpp for the device it
 runs on, and gives you a chat screen, a benchmark and a local OpenAI-compatible
 API. Think "local AI engine for desktop", but for phones.
 
@@ -54,8 +54,8 @@ third_party/llama.cpp            git submodule, pinned
 You need JDK 17, the Android SDK and NDK (Android Studio installs them).
 
 ```
-git clone --recursive https://github.com/<you>/adwen
-cd adwen
+git clone --recursive https://github.com/<you>/locai
+cd locai
 ./gradlew assembleRelease
 # APKs: app/build/outputs/apk/release/
 ```
@@ -79,8 +79,8 @@ Preparing AI search for a long textbook takes minutes on a phone. For a school, 
 
 1. On a laptop: `pip install llama-cpp-python pypdf numpy`, download
    [bge-small-en-v1.5-q8_0.gguf](https://huggingface.co/ggml-org/bge-small-en-v1.5-Q8_0-GGUF), then
-   `python tools/adwen_book_pack.py --model bge-small-en-v1.5-q8_0.gguf --out packs textbooks/*.pdf`
-2. Copy the `.adwenbook` files to the tablets (USB, Bluetooth, shared folder or MDM) and add them in **Library**.
+   `python tools/locai_book_pack.py --model bge-small-en-v1.5-q8_0.gguf --out packs textbooks/*.pdf`
+2. Copy the `.locai` files to the tablets (USB, Bluetooth, shared folder or MDM) and add them in **Library**.
    They are ready at once, with no preparing on the tablet.
 
 A book prepared on one tablet can also be shared from the Library (**Share**) as a pack.

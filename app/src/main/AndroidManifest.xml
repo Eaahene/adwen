@@ -18,7 +18,7 @@
     </queries>
 
     <application
-        android:name=".AdwenApp"
+        android:name=".LocAiApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -26,7 +26,7 @@
         android:largeHeap="true"
         android:extractNativeLibs="true"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Adwen">
+        android:theme="@style/Theme.LocAi">
 
         <activity
             android:name=".MainActivity"

@@ -178,7 +178,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         lastCrash.value = guard.checkLastRun()
         if (lastCrash.value != null) {
             // Don't reload straight away: the same step could crash again.
-            message.value = "Adwen closed unexpectedly last time. Details are in Tune & test."
+            message.value = "LocAi closed unexpectedly last time. Details are in Tune & test."
         } else {
             // reload the last model on start
             settings.getString("last_model", null)?.let { path ->
@@ -550,7 +550,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun exportBook(b: BookInfo): java.io.File {
         val dir = java.io.File(ctx.cacheDir, "packs").apply { mkdirs() }
         val safe = b.title.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "book" }
-        return rag.library.exportPack(b.id, java.io.File(dir, "$safe.adwenbook"))
+        return rag.library.exportPack(b.id, java.io.File(dir, "$safe.locai"))
     }
 
     fun runRagTest(spec: EmbedderSpec) {

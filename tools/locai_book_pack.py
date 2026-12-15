@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Build Adwen book packs (.adwenbook) on a laptop, once, for every textbook.
+Build LocAi book packs (.locai) on a laptop, once, for every textbook.
 
 A pack holds the book's text split into passages plus the AI-search vectors, so
 tablets don't spend minutes preparing each book. Copy the packs to the tablets
-(USB, Bluetooth, shared folder, MDM) and add them in Adwen's Library tab.
+(USB, Bluetooth, shared folder, MDM) and add them in LocAi's Library tab.
 
 Setup (once):
     pip install llama-cpp-python pypdf numpy
@@ -12,9 +12,9 @@ Setup (once):
     https://huggingface.co/ggml-org/bge-small-en-v1.5-Q8_0-GGUF
 
 Use:
-    python adwen_book_pack.py --model bge-small-en-v1.5-q8_0.gguf book1.pdf book2.pdf ...
-    python adwen_book_pack.py --model bge-small-en-v1.5-q8_0.gguf --out packs/ textbooks/*.pdf
-    python adwen_book_pack.py --keywords-only notes.txt        (no AI search, just the text)
+    python locai_book_pack.py --model bge-small-en-v1.5-q8_0.gguf book1.pdf book2.pdf ...
+    python locai_book_pack.py --model bge-small-en-v1.5-q8_0.gguf --out packs/ textbooks/*.pdf
+    python locai_book_pack.py --keywords-only notes.txt        (no AI search, just the text)
 
 The splitting rules match the app (rag/Library.kt: Chunker), so search behaves the same.
 """
@@ -150,7 +150,7 @@ def build(path, out_dir, model, threads):
             "dim": dim, "created": int(time.time() * 1000), "index_ms": ms, "pending": ""}
     os.makedirs(out_dir, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9 _-]", "", title).strip() or "book"
-    out = os.path.join(out_dir, safe + ".adwenbook")
+    out = os.path.join(out_dir, safe + ".locai")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("meta.json", json.dumps(meta))
         z.writestr("chunks.json", json.dumps(chunks))
@@ -160,7 +160,7 @@ def build(path, out_dir, model, threads):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Build .adwenbook packs for the Adwen app")
+    ap = argparse.ArgumentParser(description="Build .locai packs for the LocAi app")
     ap.add_argument("files", nargs="+", help="PDF or .txt textbooks")
     ap.add_argument("--model", help="bge-small-en-v1.5-q8_0.gguf (AI search vectors)")
     ap.add_argument("--keywords-only", action="store_true", help="no vectors, keyword search only")

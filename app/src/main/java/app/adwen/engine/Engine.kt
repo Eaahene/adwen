@@ -85,7 +85,7 @@ data class LoadedModel(val path: String, val name: String, val config: RunConfig
  */
 object Engine {
     private val dispatcher: ExecutorCoroutineDispatcher =
-        Executors.newSingleThreadExecutor { r -> Thread(null, r, "adwen-engine", 16L shl 20) }
+        Executors.newSingleThreadExecutor { r -> Thread(null, r, "locai-engine", 16L shl 20) }
             .asCoroutineDispatcher()
     private val lock = Mutex()
     private var initialized = false

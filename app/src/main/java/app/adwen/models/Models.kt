@@ -136,7 +136,7 @@ class ModelStore(private val context: Context) {
         File(dir, part).delete()
         val req = DownloadManager.Request(Uri.parse(url))
             .setTitle(title)
-            .setDescription("Adwen model download")
+            .setDescription("LocAi model download")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             .setDestinationInExternalFilesDir(context, "models", part)
             .setAllowedOverMetered(!wifiOnly)

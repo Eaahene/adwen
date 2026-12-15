@@ -59,13 +59,13 @@ jobs:
           mkdir -p out
           for f in app/build/outputs/apk/release/*.apk; do
             abi=$(basename "$f" | sed -E 's/app-(.*)-release\.apk/\1/')
-            cp "$f" "out/adwen-$abi.apk"
+            cp "$f" "out/locai-$abi.apk"
           done
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: adwen-apks
+          name: locai-apks
           path: out/*.apk
 
       # Every push to main (and every v* tag) becomes a release, so the website's

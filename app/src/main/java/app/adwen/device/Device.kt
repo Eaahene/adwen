@@ -160,7 +160,7 @@ object Device {
         val m = meminfoMb()
         val b = battery(context)
         return JSONObject()
-            .put("app", "adwen").put("bench_version", 2)
+            .put("app", "locai").put("bench_version", 2)
             .put("ro.product.manufacturer", Build.MANUFACTURER).put("ro.product.model", Build.MODEL)
             .put("ro.build.version.release", Build.VERSION.RELEASE).put("sdk_int", Build.VERSION.SDK_INT)
             .put("soc", socName()).put("ro.hardware", Build.HARDWARE)

@@ -116,7 +116,7 @@ private val AppShapes = Shapes(
 )
 
 @Composable
-fun AdwenTheme(content: @Composable () -> Unit) {
+fun LocAiTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) Dark else Light,
         typography = AppType, shapes = AppShapes, content = content,

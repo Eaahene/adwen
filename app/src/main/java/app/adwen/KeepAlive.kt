@@ -26,13 +26,13 @@ import kotlinx.coroutines.launch
  * The app's state (loaded model, chats, running jobs) lives as long as the process,
  * not the screen, so leaving and coming back doesn't start over.
  */
-class AdwenApp : Application(), ViewModelStoreOwner {
+class LocAiApp : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
     override fun onCreate() { super.onCreate(); KeepAlive.init(this) }
 }
 
 /**
- * Keeps Adwen running while you use other apps: a foreground service with a
+ * Keeps LocAi running while you use other apps: a foreground service with a
  * notification (Android requires one) while a model is loaded or a job runs.
  * Without it Android closes the app in the background to free memory, and the
  * model, chat and any book being read would have to start again.
@@ -86,7 +86,7 @@ class KeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_UNLOAD) { KeepAlive.onUnload?.invoke(); return START_NOT_STICKY }
-        startForegroundCompat(build("Adwen", "Ready", null))
+        startForegroundCompat(build("LocAi", "Ready", null))
         if (watcher == null) watcher = scope.launch {
             combine(KeepAlive.jobs, KeepAlive.model) { j, m -> j to m }.collect { (jobs, model) ->
                 if (jobs.isEmpty() && model == null) { stopSelf(); return@collect }
@@ -108,7 +108,7 @@ class KeepAliveService : Service() {
     private fun acquireWake() {
         if (wake?.isHeld == true) return
         wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "adwen:work").apply { acquire(3 * 60 * 60 * 1000L) }
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "locai:work").apply { acquire(3 * 60 * 60 * 1000L) }
     }
 
     private fun releaseWake() { wake?.let { if (it.isHeld) it.release() }; wake = null }

@@ -25,7 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import app.adwen.ui.AdwenTheme
+import app.adwen.ui.LocAiTheme
 import app.adwen.ui.ChatScreen
 import app.adwen.ui.LabScreen
 import app.adwen.ui.LibraryScreen
@@ -38,7 +38,7 @@ import app.adwen.ui.ModelsScreen
 class MainActivity : ComponentActivity() {
     // Lives with the process (not this screen), so switching apps doesn't reset anything.
     private val vm: AppViewModel by lazy {
-        androidx.lifecycle.ViewModelProvider(application as AdwenApp,
+        androidx.lifecycle.ViewModelProvider(application as LocAiApp,
             androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application))[AppViewModel::class.java]
     }
 
@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
-        setContent { AdwenTheme { App(vm) } }
+        setContent { LocAiTheme { App(vm) } }
     }
 
     override fun onResume() {

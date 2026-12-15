@@ -1,4 +1,4 @@
-// Adwen native engine: a thin JNI layer over llama.cpp.
+// LocAi native engine: a thin JNI layer over llama.cpp.
 //
 // One model and one context at a time (phones and tablets have little RAM).
 // The Kotlin side serialises calls; cancel() is the only call that may run
@@ -35,7 +35,7 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
-#define LOG_TAG "adwen"
+#define LOG_TAG "locai"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)

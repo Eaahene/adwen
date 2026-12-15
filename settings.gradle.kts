@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Adwen"
+rootProject.name = "LocAi"
 include(":app")
